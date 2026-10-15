@@ -53,7 +53,7 @@ public class ReactiveExampleComponent extends DropDownMapComponent {
         nativeFilter.addAction(NativeListReceiver.SHOW, "Benchmark: plain native list");
         registerDropDownReceiver(nativeListReceiver, nativeFilter);
         if (BuildConfig.BENCHMARKS) {
-            benchReceiver = new BenchReceiver();
+            benchReceiver = new BenchReceiver(reactiveDropDown, nativeListReceiver);
             benchReceiver.register(view.getContext().getApplicationContext());
         }
 
