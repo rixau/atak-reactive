@@ -495,6 +495,23 @@ protected boolean onBackButtonPressed() {
 
 **Lifecycle:** Call `onResume()` when the view becomes visible, `onPause()` when hidden, and `destroy()` once you are done with the view — from `onDropDownClose()` if you rebuild it on each open (as above), otherwise from `disposeImpl()`. Teardown is yours to drive: detaching the view only pauses it and unhooks its listeners, because ATAK detaches and re-attaches a retained panel's view on its own, and the view restores itself when it comes back. `useDropdownSize()` and `useDropdownVisible()` return defaults in embedded views — they only update inside `ReactiveDropDown`.
 
+## Page Background
+
+Until your page's CSS paints, a panel shows its page background: from the moment the view is created, through the blank and loading phases, and behind any transparent part of the page. It defaults to `#1a1a2e`. If your page uses a different background, set the same one here, or the panel flashes `#1a1a2e` every time it loads. Both `ReactiveDropDown` and `ReactiveWebView` take a colour or a `Drawable`:
+
+```java
+ReactiveDropDown screen = new ReactiveDropDown(mapView, ctx, "web/index.html")
+        .setPageBackgroundColor(0xFF000000);
+
+// A gradient that matches the page's root CSS
+ReactiveWebView tab = new ReactiveWebView(mapView, ctx, "web/index.html");
+tab.setPageBackground(new GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        new int[] {0xFF000000, 0xFF272D33}));
+```
+
+Call either on the UI thread, straight after construction or later. The setting survives the WebView being rebuilt after a renderer crash, and the dev-server loading and error screens use it too.
+
 ## Architecture
 
 ```
