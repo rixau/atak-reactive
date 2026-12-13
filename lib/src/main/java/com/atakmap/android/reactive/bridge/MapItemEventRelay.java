@@ -55,14 +55,24 @@ public class MapItemEventRelay {
     private final Map<String, WeakReference<Polyline>> shapeItems = new ConcurrentHashMap<>();
 
     /**
-     * Guards {@link #pending} and {@link #oldestPendingAt}. Item listeners
-     * fire on whichever thread changed the item — for CoT traffic that is
-     * ATAK's CotDispatcher thread, not the UI thread — while flush() swaps the
-     * batch out on the main looper. Without this lock a change can land in a
-     * batch that has already been emitted and never reach the WebView, and a
-     * JSONArray being appended to while it is serialized can throw.
+     * Guards {@link #pending} and {@link #oldestPendingAt}, and is the lock for
+     * the listening period it tracks. Item listeners fire on whichever thread
+     * changed the item — for CoT traffic that is ATAK's CotDispatcher thread,
+     * not the UI thread — while flush() swaps the batch out on the main looper.
+     * Without this lock a change can land in a batch that has already been
+     * emitted and never reach the WebView, and a JSONArray being appended to
+     * while it is serialized can throw.
+     *
+     * A callback takes a token when it starts and only touches the batch, or
+     * keeps a listener it attached, if the token is still current. A callback
+     * that was mid-flight when the relay paused therefore cannot refill the
+     * batch after stopListening() cleared it, or leave a point listener behind
+     * after removeAllPointListeners(); a stale change cannot then flush after
+     * the page's bridgeResumed snapshot (#88). ATAK's own listener calls are
+     * never made while holding it: ATAK holds its listener-set lock while it
+     * calls the listeners, which take this one.
      */
-    private final Object pendingLock = new Object();
+    private final StreamEpoch pendingLock = new StreamEpoch();
     private PendingMapItemBatch pending = new PendingMapItemBatch();
     /** When the oldest un-flushed change landed, or 0 if nothing is pending. */
     private long oldestPendingAt = 0;
@@ -120,6 +130,7 @@ public class MapItemEventRelay {
     private void startListening() {
         if (listening) return;
         listening = true;
+        pendingLock.open();
 
         MapEventDispatcher dispatcher = mapView.getMapEventDispatcher();
 
@@ -151,6 +162,15 @@ public class MapItemEventRelay {
         if (!listening) return;
         listening = false;
 
+        // Close the period first: from here on, callbacks that are already
+        // running drop their change, and the batch stays empty.
+        synchronized (pendingLock) {
+            pendingLock.close();
+            debounceHandler.removeCallbacksAndMessages(null);
+            pending = new PendingMapItemBatch();
+            oldestPendingAt = 0;
+        }
+
         MapEventDispatcher dispatcher = mapView.getMapEventDispatcher();
 
         if (itemAddedListener != null) {
@@ -163,28 +183,25 @@ public class MapItemEventRelay {
             dispatcher.removeMapEventListener(MapEvent.ITEM_REFRESH, itemRefreshListener);
         }
 
-        synchronized (pendingLock) {
-            debounceHandler.removeCallbacksAndMessages(null);
-            pending = new PendingMapItemBatch();
-            oldestPendingAt = 0;
-        }
-
         Log.d(TAG, "Stopped listening for map item events");
     }
 
     private void onItemAdded(MapItem item) {
+        int token = pendingLock.token();
+        if (token == StreamEpoch.CLOSED) return;
         try {
             JSONObject serialized = MapItemSerializer.serialize(item);
             synchronized (pendingLock) {
+                if (!pendingLock.isCurrent(token)) return;
                 pending.add(item.getUID(), serialized);
                 scheduleFlush();
             }
 
             if (item instanceof PointMapItem) {
-                attachPointListener((PointMapItem) item);
+                attachPointListener((PointMapItem) item, token);
             }
             if (item instanceof Polyline) {
-                attachShapeListener((Polyline) item);
+                attachShapeListener((Polyline) item, token);
             }
         } catch (JSONException e) {
             Log.e(TAG, "Error serializing added item", e);
@@ -192,6 +209,7 @@ public class MapItemEventRelay {
     }
 
     private void onItemRemoved(MapItem item) {
+        int token = pendingLock.token();
         String uid = item.getUID();
 
         PointMapItem.OnPointChangedListener listener = pointListeners.remove(uid);
@@ -213,6 +231,7 @@ public class MapItemEventRelay {
         }
 
         synchronized (pendingLock) {
+            if (!pendingLock.isCurrent(token)) return;
             pending.remove(uid);
             scheduleFlush();
         }
@@ -222,9 +241,12 @@ public class MapItemEventRelay {
         // An item that is off the map has been removed, or is about to be.
         // Reporting it as updated would make the store re-create it.
         if (item.getGroup() == null) return;
+        int token = pendingLock.token();
+        if (token == StreamEpoch.CLOSED) return;
         try {
             JSONObject serialized = MapItemSerializer.serialize(item);
             synchronized (pendingLock) {
+                if (!pendingLock.isCurrent(token)) return;
                 pending.update(item.getUID(), serialized);
                 scheduleFlush();
             }
@@ -233,7 +255,13 @@ public class MapItemEventRelay {
         }
     }
 
-    private void attachPointListener(PointMapItem item) {
+    /**
+     * Attach a listener for {@code item}'s position. {@code token} is the
+     * listening period the caller started in: if the relay stopped meanwhile,
+     * removeAllPointListeners() may already have run without seeing this
+     * listener, so it is taken off again here instead of being left firing.
+     */
+    private void attachPointListener(PointMapItem item, int token) {
         String uid = item.getUID();
         if (pointListeners.containsKey(uid)) return;
 
@@ -244,9 +272,16 @@ public class MapItemEventRelay {
         pointListeners.put(uid, listener);
         pointItems.put(uid, new WeakReference<>(item));
         item.addOnPointChangedListener(listener);
+        if (!pendingLock.isCurrent(token)) {
+            item.removeOnPointChangedListener(listener);
+            if (pointListeners.remove(uid, listener)) {
+                pointItems.remove(uid);
+            }
+        }
     }
 
-    private void attachShapeListener(Polyline polyline) {
+    /** Like {@link #attachPointListener(PointMapItem, int)}, for a shape's points. */
+    private void attachShapeListener(Polyline polyline, int token) {
         String uid = polyline.getUID();
         if (shapeListeners.containsKey(uid)) return;
 
@@ -257,19 +292,27 @@ public class MapItemEventRelay {
         shapeListeners.put(uid, listener);
         shapeItems.put(uid, new WeakReference<>(polyline));
         polyline.addOnPointsChangedListener(listener);
+        if (!pendingLock.isCurrent(token)) {
+            polyline.removeOnPointsChangedListener(listener);
+            if (shapeListeners.remove(uid, listener)) {
+                shapeItems.remove(uid);
+            }
+        }
     }
 
     private void attachPointListenersForExisting() {
         MapGroup root = mapView.getRootGroup();
         if (root == null) return;
+        final int token = pendingLock.token();
+        if (token == StreamEpoch.CLOSED) return;
         root.deepForEachItem(new MapGroup.MapItemsCallback() {
             @Override
             public boolean onItemFunction(MapItem item) {
                 if (item instanceof PointMapItem) {
-                    attachPointListener((PointMapItem) item);
+                    attachPointListener((PointMapItem) item, token);
                 }
                 if (item instanceof Polyline) {
-                    attachShapeListener((Polyline) item);
+                    attachShapeListener((Polyline) item, token);
                 }
                 return false;
             }
@@ -334,6 +377,8 @@ public class MapItemEventRelay {
             update = pending;
             pending = new PendingMapItemBatch();
             oldestPendingAt = 0;
+            // Stopped since this flush was queued: the batch is not wanted.
+            if (!pendingLock.isOpen()) return;
         }
         // Serialize and emit outside the lock: nothing else can reach this
         // batch any more, and the listeners should not wait on the WebView.
