@@ -3,6 +3,8 @@ package com.atakmap.android.reactive;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
@@ -53,6 +55,9 @@ public class ReactiveDropDown extends DropDownReceiver implements OnStateListene
     private static final String TAG = "ReactiveDropDown";
 
     private static final String ASSET_BASE = "https://appassets.androidplatform.net/assets/";
+
+    /** The page background until the host sets its own. See setPageBackgroundColor(). */
+    public static final int DEFAULT_PAGE_BACKGROUND = ReactiveWebView.DEFAULT_PAGE_BACKGROUND;
 
     private final String assetPath;
     private final String prodUrl;
@@ -183,6 +188,37 @@ public class ReactiveDropDown extends DropDownReceiver implements OnStateListene
         return this;
     }
 
+    /**
+     * Set the colour shown behind the page: from the moment the panel opens,
+     * through the blank and loading phases, until the page's own CSS paints, and
+     * behind any part of the page that is transparent. Match it to the page's root
+     * background so the panel does not flash a different colour on load. Defaults to
+     * {@link #DEFAULT_PAGE_BACKGROUND}.
+     *
+     * Call on the UI thread, right after construction or at any time later; the
+     * order relative to the deferred WebView creation does not matter.
+     *
+     * @param color an ARGB colour, e.g. {@code 0xFF000000}
+     * @return this, for chaining
+     */
+    public ReactiveDropDown setPageBackgroundColor(int color) {
+        container.setBackgroundColor(color);
+        return this;
+    }
+
+    /**
+     * Like {@link #setPageBackgroundColor(int)}, for a background a single colour
+     * cannot express, such as a gradient matching the page's CSS. Pass null for no
+     * background, so the map shows through any transparent part of the page.
+     *
+     * @param background the drawable to show behind the page, or null
+     * @return this, for chaining
+     */
+    public ReactiveDropDown setPageBackground(Drawable background) {
+        container.setBackground(background);
+        return this;
+    }
+
     private static String bridgeName(Object bridge) {
         String simple = bridge.getClass().getSimpleName();
         return "_" + simple.substring(0, 1).toLowerCase() + simple.substring(1);
@@ -203,7 +239,9 @@ public class ReactiveDropDown extends DropDownReceiver implements OnStateListene
         container = new LinearLayout(pluginContext);
         container.setLayoutParams(new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        container.setBackgroundColor(0xFF1a1a2e);
+        // Painted from the first frame, before the WebView exists, so the panel
+        // never shows white. The WebView itself is transparent; see createWebView().
+        container.setBackgroundColor(DEFAULT_PAGE_BACKGROUND);
 
         mapView.post(this::createWebView);
     }
@@ -227,8 +265,11 @@ public class ReactiveDropDown extends DropDownReceiver implements OnStateListene
                         new WebViewAssetLoader.AssetsPathHandler(pluginContext))
                 .build();
 
-        // Dark background from the start — no white flash
-        webView.setBackgroundColor(0xFF1a1a2e);
+        // Transparent, so the container's background (the page background) shows
+        // through until the page paints. That is what keeps the white flash away:
+        // a WebView paints white by default from the moment it is attached. Set on
+        // every build, so a rebuild after onRendererGone() comes back the same.
+        webView.setBackgroundColor(Color.TRANSPARENT);
 
         configureSettings();
         onConfigureWebView(webView, webView.getSettings());
@@ -341,9 +382,12 @@ public class ReactiveDropDown extends DropDownReceiver implements OnStateListene
         }
     }
 
+    // The dev pages leave the body transparent rather than naming a colour: the
+    // WebView is transparent too, so they sit on the configured page background,
+    // whether that is a colour or a drawable the page cannot reproduce.
     private static final String LOADING_HTML =
             "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:%231a1a2e;display:flex;" +
+            "<html><body style='margin:0;background:transparent;display:flex;" +
             "flex-direction:column;align-items:center;justify-content:center;" +
             "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
             "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
@@ -353,7 +397,7 @@ public class ReactiveDropDown extends DropDownReceiver implements OnStateListene
 
     private static final String DEV_SERVER_ERROR_TEMPLATE =
             "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:%231a1a2e;display:flex;" +
+            "<html><body style='margin:0;background:transparent;display:flex;" +
             "flex-direction:column;align-items:center;justify-content:center;" +
             "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
             "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +

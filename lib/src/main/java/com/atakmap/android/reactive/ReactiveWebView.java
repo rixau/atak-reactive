@@ -2,6 +2,8 @@ package com.atakmap.android.reactive;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
@@ -46,6 +48,9 @@ public class ReactiveWebView extends FrameLayout {
     private static final String TAG = "ReactiveWebView";
 
     private static final String ASSET_BASE = "https://appassets.androidplatform.net/assets/";
+
+    /** The page background until the host sets its own. See setPageBackgroundColor(). */
+    public static final int DEFAULT_PAGE_BACKGROUND = 0xFF1a1a2e;
 
     private final MapView mapView;
     private final String assetPath;
@@ -106,7 +111,9 @@ public class ReactiveWebView extends FrameLayout {
         this.devPort = resolveDevPort(pluginContext);
         this.devUrl = "http://" + devHost + ":" + devPort;
 
-        setBackgroundColor(0xFF1a1a2e);
+        // Painted from the first frame, before the WebView exists, so the view
+        // never shows white. The WebView itself is transparent; see createWebView().
+        setBackgroundColor(DEFAULT_PAGE_BACKGROUND);
 
         mapView.post(this::createWebView);
     }
@@ -130,7 +137,11 @@ public class ReactiveWebView extends FrameLayout {
                         new WebViewAssetLoader.AssetsPathHandler(getContext()))
                 .build();
 
-        webView.setBackgroundColor(0xFF1a1a2e);
+        // Transparent, so this view's own background (the page background) shows
+        // through until the page paints. That is what keeps the white flash away:
+        // a WebView paints white by default from the moment it is attached. Set on
+        // every build, so a rebuild after onRendererGone() comes back the same.
+        webView.setBackgroundColor(Color.TRANSPARENT);
 
         configureSettings();
 
@@ -217,6 +228,37 @@ public class ReactiveWebView extends FrameLayout {
             webView.addJavascriptInterface(bridge, name);
             Log.d(TAG, "Registered bridge: " + name);
         }
+        return this;
+    }
+
+    /**
+     * Set the colour shown behind the page: from the moment the view is created,
+     * through the blank and loading phases, until the page's own CSS paints, and
+     * behind any part of the page that is transparent. Match it to the page's root
+     * background so the panel does not flash a different colour on load. Defaults to
+     * {@link #DEFAULT_PAGE_BACKGROUND}.
+     *
+     * Call on the UI thread, right after construction or at any time later; the
+     * order relative to the deferred WebView creation does not matter.
+     *
+     * @param color an ARGB colour, e.g. {@code 0xFF000000}
+     * @return this, for chaining
+     */
+    public ReactiveWebView setPageBackgroundColor(int color) {
+        setBackgroundColor(color);
+        return this;
+    }
+
+    /**
+     * Like {@link #setPageBackgroundColor(int)}, for a background a single colour
+     * cannot express, such as a gradient matching the page's CSS. Pass null for no
+     * background, so whatever is behind this view shows through.
+     *
+     * @param background the drawable to show behind the page, or null
+     * @return this, for chaining
+     */
+    public ReactiveWebView setPageBackground(Drawable background) {
+        setBackground(background);
         return this;
     }
 
@@ -616,9 +658,12 @@ public class ReactiveWebView extends FrameLayout {
         return "_" + simple.substring(0, 1).toLowerCase() + simple.substring(1);
     }
 
+    // The dev pages leave the body transparent rather than naming a colour: the
+    // WebView is transparent too, so they sit on the configured page background,
+    // whether that is a colour or a drawable the page cannot reproduce.
     private static final String LOADING_HTML =
             "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:%231a1a2e;display:flex;" +
+            "<html><body style='margin:0;background:transparent;display:flex;" +
             "flex-direction:column;align-items:center;justify-content:center;" +
             "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
             "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
@@ -628,7 +673,7 @@ public class ReactiveWebView extends FrameLayout {
 
     private static final String DEV_SERVER_ERROR_TEMPLATE =
             "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:%231a1a2e;display:flex;" +
+            "<html><body style='margin:0;background:transparent;display:flex;" +
             "flex-direction:column;align-items:center;justify-content:center;" +
             "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
             "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
