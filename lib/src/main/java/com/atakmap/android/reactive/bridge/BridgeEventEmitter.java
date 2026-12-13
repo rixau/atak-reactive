@@ -393,11 +393,15 @@ public class BridgeEventEmitter {
      * and replay in one burst on reopen (#88). The page is told it may have
      * missed something by a {@code bridgeResumed} event when the view comes
      * back, and the SDK's stores re-sync on it.
+     *
+     * @param eventName   any string; it is quoted, so it cannot break out of the script
+     * @param jsonPayload a JSON value, inserted into the script as-is, so it must
+     *                    be valid JSON
      */
     public void emit(String eventName, String jsonPayload) {
         gate.deliver(eventName, () -> {
-            String js = "window.__atakBridge && window.__atakBridge.emit('"
-                    + eventName + "', " + jsonPayload + ")";
+            String js = "window.__atakBridge && window.__atakBridge.emit("
+                    + JsStrings.quote(eventName) + ", " + jsonPayload + ")";
             webView.post(() -> webView.evaluateJavascript(js, null));
         });
     }
