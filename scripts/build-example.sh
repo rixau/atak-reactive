@@ -11,7 +11,7 @@ set -euo pipefail
 #
 # Prints the APK path on the last line of stdout.
 #
-# Requires: gh authenticated for rixau/atak-ci-resources (CI: secrets.CI_SDK_TOKEN),
+# Requires: gh authenticated for rixau/tak-ci-resources (CI: secrets.CI_SDK_TOKEN),
 # ANDROID_HOME (or sdk.dir in example/local.properties), Java 17, Node 22.
 #
 # takdev reads four files from an ATAK SDK directory: main.jar, android_keystore,
@@ -29,7 +29,7 @@ SDK="${ROOT}/lib/sdks/${ATAK_VERSION}"
 
 ./scripts/download-sdk.sh "${ATAK_VERSION}" >&2
 gh release download "sdk-${ATAK_VERSION}" \
-    --repo rixau/atak-ci-resources \
+    --repo rixau/tak-ci-resources \
     --dir "${SDK}" \
     --skip-existing \
     --pattern atak-gradle-takdev.jar \
@@ -44,8 +44,8 @@ gh release download "sdk-${ATAK_VERSION}" \
 # file missing too, so nothing is swallowed.
 for f in main.jar atak-gradle-takdev.jar android_keystore proguard-release-keep.txt; do
     [ -f "${SDK}/${f}" ] || {
-        echo "error: ${f} is missing from the sdk-${ATAK_VERSION} release of rixau/atak-ci-resources." >&2
-        echo "  Upload it from the ATAK ${ATAK_VERSION} SDK: gh release upload sdk-${ATAK_VERSION} <file> --repo rixau/atak-ci-resources" >&2
+        echo "error: ${f} is missing from the sdk-${ATAK_VERSION} release of rixau/tak-ci-resources." >&2
+        echo "  Upload it from the ATAK ${ATAK_VERSION} SDK: gh release upload sdk-${ATAK_VERSION} <file> --repo rixau/tak-ci-resources" >&2
         exit 1
     }
 done
