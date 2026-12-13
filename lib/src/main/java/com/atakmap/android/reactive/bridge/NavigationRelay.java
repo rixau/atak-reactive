@@ -28,6 +28,8 @@ public class NavigationRelay implements
     private String currentRouteUid = null;
     private int currentWaypointIndex = -1;
     private boolean gpsLost = false;
+    /** The self marker's {@code how} when the listeners were last removed. See GpsFix. */
+    private String selfHowAtStop = null;
 
     public NavigationRelay(MapView mapView, BridgeEventEmitter emitter) {
         this.mapView = mapView;
@@ -90,6 +92,10 @@ public class NavigationRelay implements
             if (!sameRoute) {
                 currentWaypointIndex = 0;
                 gpsLost = false;
+            } else {
+                // onGpsStatusChanged was not registered meanwhile, so a loss
+                // or recovery in between has to be read off the self marker.
+                gpsLost = GpsFix.lostAfterResume(gpsLost, selfHowAtStop, selfHow());
             }
             registerManagerListener(nav);
             syncWaypointIndex(nav);
@@ -103,6 +109,7 @@ public class NavigationRelay implements
     }
 
     private void stopListening() {
+        selfHowAtStop = selfHow();
         RouteNavigator nav = RouteNavigator.getInstance();
         if (nav != null) {
             unregisterManagerListener(nav);
@@ -241,6 +248,12 @@ public class NavigationRelay implements
     }
 
     // --- Helpers ---
+
+    /** The self marker's {@code how}: m-g with a GPS fix, h-e without. Null if unknown. */
+    private String selfHow() {
+        PointMapItem self = mapView.getSelfMarker();
+        return self != null ? self.getMetaString("how", null) : null;
+    }
 
     private void registerManagerListener(RouteNavigator nav) {
         RouteNavigationManager mgr = nav.getNavManager();
