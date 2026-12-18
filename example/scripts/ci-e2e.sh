@@ -140,6 +140,7 @@ LOGCAT_PID=$!
 # menu button is up and nothing has needed a tap for two checks in a row.
 stamp "launching ATAK"
 a shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null
+sleep 5
 BUTTONS='(?i)(I agree|accept|ok|allow|while using the app|only this time|continue|next|done|yes|load|got it|skip|wait)\.?'
 quiet=0
 deadline=$(( $(date +%s) + 420 ))
@@ -166,11 +167,11 @@ while [ "$(date +%s)" -lt $deadline ]; do
         sleep 2
         continue
     fi
-    rm -f "$ART/first-$i.xml"
     if [ -n "$(ui find "first-$i" '.*:id/tak_nav_menu_button')" ]; then
         quiet=$((quiet + 1))
         [ $quiet -ge 2 ] && break
     fi
+    rm -f "$ART/first-$i.xml"
     sleep 3
 done
 [ $quiet -ge 2 ] || { stamp "ATAK's map never came up"; finish 20; }
