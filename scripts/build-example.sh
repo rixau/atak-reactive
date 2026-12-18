@@ -9,6 +9,9 @@ set -euo pipefail
 # EXAMPLE_VERSION_SUFFIX, when set, is appended to the version name (e.g. "-pr78"
 # for a pull request's preview build).
 #
+# EXAMPLE_BENCHMARKS=true builds in the adb-driven receivers (-Pbenchmarks=true),
+# which the e2e emulator job uses to open the panel without a tap.
+#
 # Prints the APK path on the last line of stdout.
 #
 # Requires: gh authenticated for rixau/tak-ci-resources (CI: secrets.CI_SDK_TOKEN),
@@ -64,7 +67,8 @@ rm -rf example/app/build/outputs/apk
     -PatakVersion="${ATAK_VERSION}" \
     -Psdk.path="${SDK}" \
     -Ptakdev.plugin="${SDK}/atak-gradle-takdev.jar" \
-    -PversionSuffix="${EXAMPLE_VERSION_SUFFIX:-}") >&2
+    -PversionSuffix="${EXAMPLE_VERSION_SUFFIX:-}" \
+    -Pbenchmarks="${EXAMPLE_BENCHMARKS:-false}") >&2
 
 APK="$(find example/app/build/outputs/apk/civ/release -name '*.apk' | head -1)"
 [ -n "${APK}" ] || { echo "error: the build produced no APK" >&2; exit 1; }
