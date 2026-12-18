@@ -1,0 +1,184 @@
+name: E2E (emulator)
+
+# Runs the example's Test tab (example/web/src/pages/IntegrationTest.tsx)
+# against real ATAK CIV 5.6.0 in an Android emulator (#105). The other jobs
+# cover the SDK, the CLI and a bridge compile, so bugs that come from ATAK's
+# actual behaviour were caught only when someone ran the tab by hand.
+#
+# Only for changes that can affect the tab: the example, the bridge, the SDK, or
+# the scripts and workflow that run it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'example/**'
+      - 'lib/**'
+      - 'sdk/**'
+      - 'scripts/build-example.sh'
+      - 'scripts/download-sdk.sh'
+      - '.github/workflows/e2e-emulator.yml'
+  pull_request:
+    # Keep in step with the push paths above.
+    paths:
+      - 'example/**'
+      - 'lib/**'
+      - 'sdk/**'
+      - 'scripts/build-example.sh'
+      - 'scripts/download-sdk.sh'
+      - '.github/workflows/e2e-emulator.yml'
+
+# A newer push to a PR supersedes the run in progress; on main every run finishes.
+concurrency:
+  group: e2e-emulator-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  API_LEVEL: 34
+  # The AVD's settings are part of the cache key: a cached AVD keeps the
+  # hardware it was created with, so changing one of these without the key
+  # would keep running the old AVD.
+  AVD_PROFILE: pixel_6
+  AVD_CACHE_KEY: avd-34-google_apis-x86_64-pixel_6-c4-r4096-v1
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    # About 6 min with a cached AVD and 7.5 min without one (#105).
+    timeout-minutes: 30
+    # The ATAK APK and the ATAK SDK are private, and a fork PR must not have them
+    # on disk next to code we have not reviewed, so forks skip this job, the
+    # same as lib-compile; e2e-deferred reports that below.
+    #
+    # Neither may become public here either. This repo is public, so:
+    #   - the APK is downloaded at run time into $RUNNER_TEMP, outside the
+    #     checkout, and never uploaded as an artifact;
+    #   - nothing that holds the APK or main.jar goes into actions/cache, which a
+    #     fork PR's run can restore from the base branch. The AVD cache is saved
+    #     straight after the AVD is created, before ATAK is installed, and the
+    #     test run boots with -no-snapshot-save so it never writes one back.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: gradle/actions/setup-gradle@v6
+
+      # The release build, so the page comes from the APK's bundled assets and
+      # no Vite dev server is needed. EXAMPLE_BENCHMARKS adds the BENCH receiver
+      # that ci-e2e.sh opens the panel with.
+      - name: Build the example APK (ATAK 5.6.0)
+        id: build
+        timeout-minutes: 15
+        run: |
+          APK=$(./scripts/build-example.sh 5.6.0 | tail -1)
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+          EXAMPLE_BENCHMARKS: 'true'
+
+      - name: Download ATAK CIV 5.6.0
+        id: atak
+        timeout-minutes: 5
+        run: |
+          gh release download atak-civ-5.6.0 --repo rixau/tak-ci-resources \
+            --pattern 'atak-civ-*.apk' --dir "$RUNNER_TEMP/atak"
+          echo "apk=$(ls "$RUNNER_TEMP"/atak/atak-civ-*.apk)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # The system image is cached with the AVD: its download failed once with
+      # "Error reading Zip content" while this was being tried out.
+      - name: Restore the clean AVD
+        uses: actions/cache/restore@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+            /usr/local/lib/android/sdk/system-images/android-${{ env.API_LEVEL }}/google_apis/x86_64
+          key: ${{ env.AVD_CACHE_KEY }}
+
+      # Four cores and 4 GB: with the action's default of two cores, ANRs while
+      # ATAK started failed most runs.
+      - name: Create the AVD and its boot snapshot
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ env.AVD_PROFILE }}
+          cores: 4
+          ram-size: 4096M
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: echo "AVD created and snapshotted"
+
+      # Saved here rather than in a post step, which saves only when the whole
+      # job passes. ATAK is not installed yet.
+      - name: Save the clean AVD
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+            /usr/local/lib/android/sdk/system-images/android-${{ env.API_LEVEL }}/google_apis/x86_64
+          key: ${{ env.AVD_CACHE_KEY }}
+
+      # The runner has no GPU; ATAK's map and the React panel both render under
+      # swiftshader.
+      - name: Run the Test tab
+        timeout-minutes: 20
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ART: ${{ runner.temp }}/e2e-artifacts
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ env.AVD_PROFILE }}
+          cores: 4
+          ram-size: 4096M
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash example/scripts/ci-e2e.sh "${{ steps.atak.outputs.apk }}" "${{ steps.build.outputs.apk }}"
+
+      # Screenshots, UI dumps and logcat only, to see what was on screen when a
+      # run fails. Never the APKs or the AVD.
+      - name: Upload screenshots and logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: ${{ runner.temp }}/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Stand-in for e2e on fork PRs, so a skipped run is visible on the checks page
+  # rather than reading as "nothing to check". Never fails: the Test tab runs on
+  # main after merge, or on a re-push of the branch to this repo.
+  e2e-deferred:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    steps:
+      - name: Report the skipped run
+        run: echo "::notice title=e2e deferred::Fork PRs do not run the Test tab against ATAK (private APK). Re-push the branch to this repo to run it before merge."
