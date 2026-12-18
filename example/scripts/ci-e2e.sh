@@ -249,13 +249,33 @@ TIMEOUT="${E2E_TIMEOUT:-180}" bash "$HERE/integration-test.sh" > "$ART/integrati
 TEST_PID=$!
 # Tap only once it has cleared logcat: tapped earlier, the clear could wipe the
 # start of the run, including the #65 errors it checks for.
-for k in $(seq 1 30); do
-    grep -q "Waiting for results" "$ART/integration-test.txt" && break
+# If it never gets there, fail rather than tap anyway: its clear would then
+# land after the tap.
+ready=0
+for k in $(seq 1 60); do
+    grep -q "Waiting for results" "$ART/integration-test.txt" && { ready=1; break; }
+    kill -0 $TEST_PID 2>/dev/null || break
     sleep 1
 done
+if [ $ready = 0 ]; then
+    kill $TEST_PID 2>/dev/null
+    cat "$ART/integration-test.txt"
+    stamp "integration-test.sh never reached 'Waiting for results'; not tapping Test"
+    finish 31
+fi
 stamp "tapping Test"
 tap $hit
 wait $TEST_PID
 rc=$?
 cat "$ART/integration-test.txt"
+
+# integration-test.sh checks for the #65 errors in logcat's ring buffer, which
+# on a busy emulator can have dropped the earliest ones by the time it looks.
+# The streamed log has the whole run, so check that as well.
+PREF_ERRORS=$(grep -c "Failed to get preference string" "$ART/logcat.txt" || true)
+if [ "$PREF_ERRORS" != "0" ]; then
+    echo "FAILED: ${PREF_ERRORS} 'Failed to get preference string' errors in the streamed logcat (#65)"
+    grep -A2 "Failed to get preference string" "$ART/logcat.txt" | head -9
+    [ $rc = 0 ] && rc=40
+fi
 finish $rc

@@ -32,6 +32,12 @@ concurrency:
   group: e2e-emulator-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# An explicit bash shell runs every step with -eo pipefail. GitHub's default
+# omits pipefail, so `build-example.sh | tail -1` passed when the build failed.
+defaults:
+  run:
+    shell: bash
+
 env:
   API_LEVEL: 34
   # The AVD's settings are part of the cache key: a cached AVD keeps the
@@ -78,6 +84,7 @@ jobs:
         timeout-minutes: 15
         run: |
           APK=$(./scripts/build-example.sh 5.6.0 | tail -1)
+          [ -f "$APK" ] || { echo "::error::build-example.sh produced no APK (got '$APK')"; exit 1; }
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
@@ -89,7 +96,9 @@ jobs:
         run: |
           gh release download atak-civ-5.6.0 --repo rixau/tak-ci-resources \
             --pattern 'atak-civ-*.apk' --dir "$RUNNER_TEMP/atak"
-          echo "apk=$(ls "$RUNNER_TEMP"/atak/atak-civ-*.apk | head -1)" >> "$GITHUB_OUTPUT"
+          APK=$(ls "$RUNNER_TEMP"/atak/atak-civ-*.apk | head -1)
+          [ -f "$APK" ] || { echo "::error::no ATAK APK in the atak-civ-5.6.0 release"; exit 1; }
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
 
