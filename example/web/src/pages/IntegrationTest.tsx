@@ -250,15 +250,20 @@ export function IntegrationTestPage() {
     try {
       const initialNav = getNavVisible();
       log(typeof initialNav === 'boolean', 'getNavVisible returns boolean', String(initialNav));
-
-      setNavVisible(false);
-      // The hide makes an intent round-trip through ATAK, so wait for it rather
-      // than read back after a fixed delay: 200 ms was too short under CI load
-      // and failed about half the runs (#105). Counted through addResult, and
-      // awaited by the final phase, so a failure fails the suite. The loop
-      // always yields before the first read, so the result lands after the
-      // setResults() below rather than being replaced by it.
-      navTests.current = (async () => {
+    } catch (e) {
+      log(false, 'getNavVisible returns boolean', String(e));
+    }
+    // The hide makes an intent round-trip through ATAK, so wait for it rather
+    // than read back after a fixed delay: 200 ms was too short under CI load
+    // and failed about half the runs (#105). Counted through addResult, and
+    // awaited by the final phase, so a failure fails the suite. Everything,
+    // the hide included, runs after the first await, so the result (or the
+    // error) lands after the setResults() below rather than being replaced by
+    // it. The nav bar is shown again whatever happens.
+    navTests.current = (async () => {
+      await new Promise(r => setTimeout(r, 0));
+      try {
+        setNavVisible(false);
         const deadline = Date.now() + 3000;
         let afterHide: boolean;
         do {
@@ -266,11 +271,12 @@ export function IntegrationTestPage() {
           afterHide = getNavVisible();
         } while (afterHide !== false && Date.now() < deadline);
         addResult({ name: 'setNavVisible(false) hides nav', pass: afterHide === false, detail: String(afterHide) });
-        setNavVisible(true);
-      })().catch(e => addResult({ name: 'setNavVisible(false) hides nav', pass: false, detail: String(e) }));
-    } catch (e) {
-      log(false, 'nav visibility', String(e));
-    }
+      } catch (e) {
+        addResult({ name: 'setNavVisible(false) hides nav', pass: false, detail: String(e) });
+      } finally {
+        try { setNavVisible(true); } catch { /* reported above */ }
+      }
+    })();
 
     // --- Back button ---
     // A page can't send itself a real back press, and calling closeDropdown()
