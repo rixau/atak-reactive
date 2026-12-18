@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Runs the example's Test tab against ATAK in a booted emulator, with no one at
-# the screen (#105). .github/workflows/e2e-emulator.yml runs it; it works the
-# same against a local emulator whose ATAK has never been launched.
+# the screen (#105). .github/workflows/e2e-emulator.yml runs it on a throwaway
+# AVD. It changes device settings it never restores (disables Pixel Launcher,
+# hides error dialogs, turns animations off), so don't point it at an emulator
+# you keep; on one, `adb shell pm enable com.google.android.apps.nexuslauncher`
+# undoes the launcher change.
 #
 # Usage: ci-e2e.sh <atak.apk> <plugin.apk>
 # Env:   ART          where screenshots, UI dumps and logcat go (default ./e2e-artifacts)
@@ -115,6 +118,8 @@ a shell wm dismiss-keyguard 2>/dev/null || true
 # below in case one gets through.
 a shell pm disable-user --user 0 com.google.android.apps.nexuslauncher >/dev/null || true
 a shell settings put global hide_error_dialogs 1 || true
+# Let SystemUI settle after the PACKAGE_CHANGED before anything is launched.
+sleep 10
 
 # --- Install ---
 stamp "installing ATAK"
@@ -141,6 +146,16 @@ deadline=$(( $(date +%s) + 420 ))
 i=0
 while [ "$(date +%s)" -lt $deadline ]; do
     i=$((i + 1))
+    # ATAK shuts itself down when its EULA dialog is dismissed without an
+    # answer, which a SystemUI restart can do: SystemUI has crashed on the
+    # PACKAGE_CHANGED from the launcher change above. Launch it again.
+    if [ -z "$(a shell pidof "$PKG" | tr -d '\r')" ]; then
+        stamp "ATAK is not running; launching it again"
+        a shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null
+        quiet=0
+        sleep 5
+        continue
+    fi
     dump "first-$i" || { sleep 3; continue; }
     hit=$(ui find "first-$i" "$BUTTONS")
     if [ -n "$hit" ]; then
@@ -231,7 +246,12 @@ shot panel
 # running before the tab is tapped.
 TIMEOUT="${E2E_TIMEOUT:-180}" bash "$HERE/integration-test.sh" > "$ART/integration-test.txt" 2>&1 &
 TEST_PID=$!
-sleep 3
+# Tap only once it has cleared logcat: tapped earlier, the clear could wipe the
+# start of the run, including the #65 errors it checks for.
+for k in $(seq 1 30); do
+    grep -q "Waiting for results" "$ART/integration-test.txt" && break
+    sleep 1
+done
 stamp "tapping Test"
 tap $hit
 wait $TEST_PID

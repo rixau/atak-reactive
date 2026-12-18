@@ -89,7 +89,7 @@ jobs:
         run: |
           gh release download atak-civ-5.6.0 --repo rixau/tak-ci-resources \
             --pattern 'atak-civ-*.apk' --dir "$RUNNER_TEMP/atak"
-          echo "apk=$(ls "$RUNNER_TEMP"/atak/atak-civ-*.apk)" >> "$GITHUB_OUTPUT"
+          echo "apk=$(ls "$RUNNER_TEMP"/atak/atak-civ-*.apk | head -1)" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
 
