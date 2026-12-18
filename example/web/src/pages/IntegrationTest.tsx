@@ -540,7 +540,11 @@ export function IntegrationTestPage() {
         detail: 'skipped (no contacts on device)',
       });
     }
-  }, [contacts.length > 0 ? 'ready' : phase.current]);
+    // phase.current is a dep in its own right: as `contacts.length > 0 ? 'ready'
+    // : phase.current` the dep sat at 'ready' whenever contacts were already
+    // there (a fresh ATAK on CI), so reaching contacts-test never re-ran this
+    // effect and the run stalled before COMPLETE (#105).
+  }, [contacts.length > 0, phase.current]);
 
   // Phase 14: Chat tests
   useEffect(() => {
