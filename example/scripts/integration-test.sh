@@ -62,14 +62,55 @@ if [ -z "$COMPLETE" ]; then
     exit 1
 fi
 
-COUNTS=$(echo "$COMPLETE" | grep -oP '\d+/\d+')
+# COMPLETE:<passed>/<total> passed, <expected> expected. The page works out
+# <expected> from what it found on the device (testPlan.ts), and logs a
+# PHASE:<phase>:<ran>/<expected> line for each phase before COMPLETE (#107).
+# A result that silently stops being recorded leaves its phase short, so the
+# run fails even though every result that did run passed.
+COUNTS=$(echo "$COMPLETE" | grep -oP '\d+/\d+' | head -1)
 PASS=$(echo "$COUNTS" | cut -d/ -f1)
 TOTAL=$(echo "$COUNTS" | cut -d/ -f2)
+EXPECTED=$(echo "$COMPLETE" | grep -oP '\d+(?= expected)' | head -1 || true)
 
-if [ "$PASS" = "$TOTAL" ]; then
-    echo "ALL TESTS PASSED ($COUNTS)"
-    exit 0
-else
+FAILED=0
+if [ -z "$COUNTS" ]; then
+    echo "FAILED: no <passed>/<total> in: $COMPLETE"
+    exit 1
+fi
+if [ "$TOTAL" -eq 0 ]; then
+    echo "FAILED: no tests ran (0 results)"
+    FAILED=1
+fi
+if [ -z "$EXPECTED" ]; then
+    echo "FAILED: COMPLETE does not say how many tests were expected, so the count can't be checked"
+    FAILED=1
+elif [ "$TOTAL" != "$EXPECTED" ]; then
+    echo "FAILED: ${TOTAL} tests ran, ${EXPECTED} expected"
+    FAILED=1
+fi
+
+PHASES=$(adb logcat -d | grep -oP 'INTEGRATION_TEST:PHASE:\K\w+:\d+/\d+' || true)
+if [ -z "$PHASES" ]; then
+    echo "FAILED: no per-phase counts (INTEGRATION_TEST:PHASE lines) in logcat"
+    FAILED=1
+fi
+for line in $PHASES; do
+    name=${line%%:*}
+    ran=${line#*:}; ran=${ran%/*}
+    want=${line##*/}
+    if [ "$ran" != "$want" ]; then
+        echo "FAILED: phase '${name}' ran ${ran} of ${want} expected tests"
+        FAILED=1
+    fi
+done
+
+if [ "$PASS" != "$TOTAL" ]; then
     echo "TESTS FAILED ($COUNTS)"
     exit 1
 fi
+if [ $FAILED != 0 ]; then
+    echo "TESTS FAILED ($COUNTS passed, but the count is wrong)"
+    exit 1
+fi
+echo "ALL TESTS PASSED ($COUNTS, ${EXPECTED} expected)"
+exit 0

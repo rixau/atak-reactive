@@ -108,14 +108,14 @@ export async function runPreferenceTypeTests(): Promise<Result[]> {
   const typedKeys = Object.keys(TYPED_EXPECTED).map(k => TYPED_PREFIX + k);
 
   try {
+    // Recorded whether or not it passes, so the run always reports the same
+    // number of results (testPlan.ts, #107).
     const leftover = await clearLeftovers([...typedKeys, HOSTILE_KEY, INJECTION_KEY]);
-    if (leftover.length > 0) {
-      results.push({
-        name: 'preference test keys start cleared',
-        pass: false,
-        detail: `still set: ${leftover.join(' ')}`,
-      });
-    }
+    results.push({
+      name: 'preference test keys start cleared',
+      pass: leftover.length === 0,
+      detail: leftover.length > 0 ? `still set: ${leftover.join(' ')}` : 'clean',
+    });
 
     await runChecks(results, typedKeys);
   } finally {
