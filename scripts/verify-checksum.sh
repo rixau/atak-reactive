@@ -23,6 +23,17 @@ err() { echo "::error title=${1}::${2}" >&2; }
 
 [ -f "${PINS}" ] || { err "No checksums" "${PINS} is missing"; exit 1; }
 
+# sha256sum on Linux, shasum on a stock Mac. With neither, nothing can be
+# checked: say so, rather than reporting every file as a mismatch.
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null 2>&1; then
+    sha256_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+    err "No SHA-256 tool found" "verify-checksum.sh needs sha256sum or shasum on PATH to check ${*}. Install one (coreutils or perl's shasum) and rerun; the files themselves were not checked."
+    exit 1
+fi
+
 FAILS=0
 for f in "$@"; do
     key="${TAG}/$(basename "${f}")"
@@ -38,7 +49,12 @@ for f in "$@"; do
         FAILS=$((FAILS + 1))
         continue
     fi
-    actual=$(sha256sum "${f}" | cut -d' ' -f1)
+    actual=$(sha256_of "${f}")
+    if [ -z "${actual}" ]; then
+        err "Could not hash" "${key}: computing the SHA-256 of ${f} failed"
+        FAILS=$((FAILS + 1))
+        continue
+    fi
     if [ "${actual}" != "${expected}" ]; then
         err "Checksum mismatch" "${key}: expected sha256 ${expected}, got ${actual} (${f}). The release asset changed or the download is corrupt. If it was replaced on purpose, update scripts/ci-checksums.sha256; otherwise delete the file and download it again."
         FAILS=$((FAILS + 1))

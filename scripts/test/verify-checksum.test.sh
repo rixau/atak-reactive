@@ -69,6 +69,30 @@ check "...still checks every file" 'grep -q "Checksum mismatch" "$W/out" && grep
 "$V" sdk-9.9.9 >"$W/out" 2>&1
 expect_rc "no files" $? 64
 
+# A PATH holding only what the script needs, with no sha256sum and no shasum ($W/nosha), and the same plus a
+# shasum shim that behaves like macOS's `shasum -a 256` ($W/mac).
+mkdir -p "$W/nosha" "$W/mac"
+for t in bash dirname basename awk cut; do ln -s "$(command -v "$t")" "$W/nosha/$t"; ln -s "$(command -v "$t")" "$W/mac/$t"; done
+REAL_SHA256SUM=$(command -v sha256sum)
+cat >"$W/mac/shasum" <<EOF
+#!$(command -v bash)
+[ "\$1 \$2" = "-a 256" ] || { echo "shim shasum: only -a 256" >&2; exit 2; }
+"$REAL_SHA256SUM" "\$3"
+EOF
+chmod +x "$W/mac/shasum"
+
+PATH="$W/mac" "$V" sdk-9.9.9 "$W/files/main.jar" >"$W/out" 2>&1
+expect_rc "a matching file with only shasum on PATH (a stock Mac)" $? 0
+check "...says ok" 'grep -q "^sha256 ok: sdk-9.9.9/main.jar$" "$W/out"'
+PATH="$W/mac" "$V" sdk-9.9.9 "$W/main.jar" >"$W/out" 2>&1
+expect_rc "a mismatched file with only shasum" $? 1
+check "...is a mismatch naming both hashes" 'grep -q "Checksum mismatch::sdk-9.9.9/main.jar: expected sha256 $GOOD_JAR, got $BAD_SHA " "$W/out"'
+
+PATH="$W/nosha" "$V" sdk-9.9.9 "$W/files/main.jar" >"$W/out" 2>&1
+expect_rc "no sha256sum and no shasum" $? 1
+check "...is its own error, not a mismatch, and tells no one to delete anything" \
+  'grep -q "^::error title=No SHA-256 tool found::" "$W/out" && ! grep -q "Checksum mismatch" "$W/out" && ! grep -qi "delete" "$W/out"'
+
 echo "# download-sdk.sh"
 # The stub gh: `auth status` succeeds; `release download TAG --repo R --pattern N --dir D` copies N from
 # $W/releases/TAG/ and logs the call.
