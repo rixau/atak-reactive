@@ -43,6 +43,20 @@ jobs:
           npm ci
           npm run typecheck
           npm test
+      # The repo's shell-script tests ride along here: they need no secret, so
+      # fork PRs run them too. They use stub files and a stub gh, never the
+      # network: among them the checks that pinned SHA-256s are enforced and
+      # that nothing private is uploaded as a CI artifact (#109).
+      - name: Test scripts (scripts/test/*.test.sh)
+        timeout-minutes: 5
+        run: |
+          rc=0
+          for t in scripts/test/*.test.sh; do
+            echo "::group::$t"
+            timeout 120 bash "$t" || { echo "::error::$t failed"; rc=1; }
+            echo "::endgroup::"
+          done
+          exit $rc
 
   lib-compile:
     runs-on: ubuntu-latest
