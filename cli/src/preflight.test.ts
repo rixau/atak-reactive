@@ -1,12 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { connect } from 'net';
 import { holdPort, releasePort } from './commands/preflight.js';
-
-const randomPort = () => 41000 + Math.floor(Math.random() * 8000);
+import { testPort } from './__testkit.js';
 
 describe('holdPort / releasePort', () => {
   it('reserves the port and frees it again', async () => {
-    const port = randomPort();
+    const port = testPort();
     const held = await holdPort(port);
     expect(held).not.toBeNull();
 
@@ -25,7 +24,7 @@ describe('holdPort / releasePort', () => {
     // the whole Gradle build, so anything on the machine can connect in that window
     // — a browser tab left on the dev URL, a retrying HMR client — and the release
     // afterwards would hang, leaving the CLI stuck with Vite never spawned.
-    const port = randomPort();
+    const port = testPort();
     const held = await holdPort(port);
     expect(held).not.toBeNull();
 
