@@ -16,6 +16,9 @@ on:
       - 'sdk/**'
       - 'scripts/build-example.sh'
       - 'scripts/download-sdk.sh'
+      - 'scripts/verify-checksum.sh'
+      - 'scripts/ci-checksums.sha256'
+      - 'scripts/check-ci-artifacts.sh'
       - '.github/workflows/e2e-emulator.yml'
   pull_request:
     # Keep in step with the push paths above.
@@ -25,6 +28,9 @@ on:
       - 'sdk/**'
       - 'scripts/build-example.sh'
       - 'scripts/download-sdk.sh'
+      - 'scripts/verify-checksum.sh'
+      - 'scripts/ci-checksums.sha256'
+      - 'scripts/check-ci-artifacts.sh'
       - '.github/workflows/e2e-emulator.yml'
 
 # A newer push to a PR supersedes the run in progress; on main every run finishes.
@@ -98,6 +104,9 @@ jobs:
             --pattern 'atak-civ-*.apk' --dir "$RUNNER_TEMP/atak"
           APK=$(ls "$RUNNER_TEMP"/atak/atak-civ-*.apk | head -1)
           [ -f "$APK" ] || { echo "::error::no ATAK APK in the atak-civ-5.6.0 release"; exit 1; }
+          # Pinned in scripts/ci-checksums.sha256 (#109): a replaced or corrupt
+          # asset fails here instead of being installed and run.
+          ./scripts/verify-checksum.sh atak-civ-5.6.0 "$APK"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}

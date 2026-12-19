@@ -53,6 +53,12 @@ for f in main.jar atak-gradle-takdev.jar android_keystore proguard-release-keep.
     }
 done
 
+# Checked against their pinned SHA-256s (scripts/ci-checksums.sha256, #109).
+# --skip-existing above keeps a file already there, so this checks those too.
+./scripts/verify-checksum.sh "sdk-${ATAK_VERSION}" \
+    "${SDK}/main.jar" "${SDK}/atak-gradle-takdev.jar" \
+    "${SDK}/android_keystore" "${SDK}/proguard-release-keep.txt" >&2
+
 # The web app depends on the SDK by path (file:../../sdk), so it needs a built dist/.
 (cd sdk && npm ci && npm run build) >&2
 

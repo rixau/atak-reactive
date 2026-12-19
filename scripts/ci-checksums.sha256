@@ -1,0 +1,30 @@
+# SHA-256 of every asset CI downloads from the private rixau/tak-ci-resources
+# releases (#109), in sha256sum's format: "<sha256>  <release tag>/<asset name>".
+# scripts/verify-checksum.sh checks downloads against this file, and
+# scripts/check-ci-artifacts.sh refuses to upload a file that matches one.
+#
+# If an asset is replaced on purpose, download it, check it, and update its line:
+#   gh release download <tag> --repo rixau/tak-ci-resources --pattern <asset> --dir /tmp/x
+#   sha256sum /tmp/x/<asset>
+# (GitHub also shows the digest: gh api repos/rixau/tak-ci-resources/releases/tags/<tag>)
+
+# ATAK SDK files: scripts/download-sdk.sh (main.jar), scripts/build-example.sh (the rest).
+ef08a104e2cab58570de7a4709d2d07d6522fdea4961d1ed1e147e0157fa15e0  sdk-5.4.0/main.jar
+ab20b066dc774b3d8a2bfeaa44597b26a40b37433f5ecafda4a4dcd4cda085da  sdk-5.4.0/atak-gradle-takdev.jar
+5a5ec442c96d117c7fa393d8402af4056a650c1a35efa419223cdac5fae30a15  sdk-5.4.0/android_keystore
+430141e3ef774fe3b3777c9cfce7e572931039452deabcdbb3b2ad016cf41d0b  sdk-5.4.0/proguard-release-keep.txt
+2a820c3c2f48c483ea334406f6537e274ac024479645adc9113229911104bd00  sdk-5.5.0/main.jar
+68ee3ea930bb204930c26ca25f7f282c503a36bd61879431569c3f244f9d1ac0  sdk-5.5.0/atak-gradle-takdev.jar
+5a5ec442c96d117c7fa393d8402af4056a650c1a35efa419223cdac5fae30a15  sdk-5.5.0/android_keystore
+430141e3ef774fe3b3777c9cfce7e572931039452deabcdbb3b2ad016cf41d0b  sdk-5.5.0/proguard-release-keep.txt
+8fb3548a816c5516c305c1e4c79aa5b15833d776dcda7a0847c2589e6444f0c6  sdk-5.5.1/main.jar
+cb5d548b23859ff9f12f45dc7f9e7c51f4b067df3aa6c6b0ed4084da1395bcba  sdk-5.5.1/atak-gradle-takdev.jar
+5a5ec442c96d117c7fa393d8402af4056a650c1a35efa419223cdac5fae30a15  sdk-5.5.1/android_keystore
+430141e3ef774fe3b3777c9cfce7e572931039452deabcdbb3b2ad016cf41d0b  sdk-5.5.1/proguard-release-keep.txt
+6ead86680dde0cb7b644d0355d75ac0701db32d402a31b61e65e69087fd63b01  sdk-5.6.0/main.jar
+b72d687fb5f31181205f029c324d1fc929432a60183b8ffcf3c309f0375d9e9c  sdk-5.6.0/atak-gradle-takdev.jar
+5a5ec442c96d117c7fa393d8402af4056a650c1a35efa419223cdac5fae30a15  sdk-5.6.0/android_keystore
+430141e3ef774fe3b3777c9cfce7e572931039452deabcdbb3b2ad016cf41d0b  sdk-5.6.0/proguard-release-keep.txt
+
+# ATAK CIV, installed in the emulator by .github/workflows/e2e-emulator.yml.
+a3ff84cdba68a126401e1a69b3c7867cb95f2ecb397e12059693e48c559f032d  atak-civ-5.6.0/atak-civ-5.6.0.14.apk
