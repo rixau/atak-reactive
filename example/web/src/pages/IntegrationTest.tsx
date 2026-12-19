@@ -85,6 +85,7 @@ export function IntegrationTestPage() {
   const testGeofenceShapeUid = useRef<string | null>(null);
   const prefTests = useRef<Promise<void> | null>(null);
   const bridgeTests = useRef<Promise<void> | null>(null);
+  const navTests = useRef<Promise<void> | null>(null);
   // Drives the banner and the COMPLETE line. phase.current is a ref, so setting
   // it to 'done' alone does not re-render.
   const [done, setDone] = useState(false);
@@ -249,18 +250,33 @@ export function IntegrationTestPage() {
     try {
       const initialNav = getNavVisible();
       log(typeof initialNav === 'boolean', 'getNavVisible returns boolean', String(initialNav));
-
-      setNavVisible(false);
-      // Small delay needed for intent broadcast round-trip
-      setTimeout(() => {
-        const afterHide = getNavVisible();
-        log(afterHide === false, 'setNavVisible(false) hides nav', String(afterHide));
-        // Restore
-        setNavVisible(true);
-      }, 200);
     } catch (e) {
-      log(false, 'nav visibility', String(e));
+      log(false, 'getNavVisible returns boolean', String(e));
     }
+    // The hide makes an intent round-trip through ATAK, so wait for it rather
+    // than read back after a fixed delay: 200 ms was too short under CI load
+    // and failed about half the runs (#105). Counted through addResult, and
+    // awaited by the final phase, so a failure fails the suite. Everything,
+    // the hide included, runs after the first await, so the result (or the
+    // error) lands after the setResults() below rather than being replaced by
+    // it. The nav bar is shown again whatever happens.
+    navTests.current = (async () => {
+      await new Promise(r => setTimeout(r, 0));
+      try {
+        setNavVisible(false);
+        const deadline = Date.now() + 3000;
+        let afterHide: boolean;
+        do {
+          await new Promise(r => setTimeout(r, 50));
+          afterHide = getNavVisible();
+        } while (afterHide !== false && Date.now() < deadline);
+        addResult({ name: 'setNavVisible(false) hides nav', pass: afterHide === false, detail: String(afterHide) });
+      } catch (e) {
+        addResult({ name: 'setNavVisible(false) hides nav', pass: false, detail: String(e) });
+      } finally {
+        try { setNavVisible(true); } catch { /* reported above */ }
+      }
+    })();
 
     // --- Back button ---
     // A page can't send itself a real back press, and calling closeDropdown()
@@ -540,7 +556,11 @@ export function IntegrationTestPage() {
         detail: 'skipped (no contacts on device)',
       });
     }
-  }, [contacts.length > 0 ? 'ready' : phase.current]);
+    // phase.current is a dep in its own right: as `contacts.length > 0 ? 'ready'
+    // : phase.current` the dep sat at 'ready' whenever contacts were already
+    // there (a fresh ATAK on CI), so reaching contacts-test never re-ran this
+    // effect and the run stalled before COMPLETE (#105).
+  }, [contacts.length > 0, phase.current]);
 
   // Phase 14: Chat tests
   useEffect(() => {
@@ -642,9 +662,9 @@ export function IntegrationTestPage() {
       addResult({ name: 'createGeofence no crash', pass: false, detail: 'could not create test circle' });
     }
 
-    // Wait for the preference type and custom bridge tests started in phase 1,
-    // then the final count
-    Promise.all([prefTests.current!, bridgeTests.current!]).then(() => {
+    // Wait for the preference type, custom bridge and nav visibility tests
+    // started in phase 1, then the final count
+    Promise.all([prefTests.current!, bridgeTests.current!, navTests.current]).then(() => {
       phase.current = 'done';
       setDone(true);
     });

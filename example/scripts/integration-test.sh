@@ -10,7 +10,8 @@
 #   2. Run: cd example && ./scripts/integration-test.sh
 set -e
 
-TIMEOUT=30
+# CI overrides this (ci-e2e.sh): a cold ATAK in an emulator is slower (#105).
+TIMEOUT=${TIMEOUT:-30}
 
 echo "=== atak-reactive integration test ==="
 
