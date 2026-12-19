@@ -11,7 +11,7 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import type { Server } from 'net';
+import { createServer, type Server } from 'net';
 import { holdPort, releasePort } from './commands/preflight.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -51,9 +51,23 @@ const BLOCK_SIZE = 100;
 const BLOCK_COUNT = 100;
 const LOCK_BASE = 10000; // lock ports: 10000-10099, one per block
 
+/**
+ * Bind a lock port on one fixed address, with no fallback. holdPort's :: then
+ * 0.0.0.0 fallback is wrong here: on macOS a 0.0.0.0 bind can succeed while
+ * another process holds ::, and both would claim the same block.
+ */
+function bindLock(port: number): Promise<Server | null> {
+  return new Promise((resolve) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once('error', () => resolve(null));
+    server.once('listening', () => resolve(server));
+    server.listen(port, '127.0.0.1');
+  });
+}
+
 async function claimPortBlock(): Promise<number[]> {
   for (let block = 0; block < BLOCK_COUNT; block++) {
-    const lock: Server | null = await holdPort(LOCK_BASE + block);
+    const lock = await bindLock(LOCK_BASE + block);
     if (!lock) continue;
     lock.unref(); // held for the life of the process, but never keeps it alive
 
