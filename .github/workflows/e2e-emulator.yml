@@ -15,8 +15,17 @@ on:
   push:
     branches: [main]
   pull_request:
+    # `edited` as well as the defaults: retargeting a PR (a stacked PR moved to
+    # main) fires only `edited`, and without a new run the e2e skipped against
+    # the old base would still satisfy the required check (#114). A title or
+    # body edit costs one extra run, which is acceptable.
+    types: [opened, synchronize, reopened, edited]
 
 # A newer push to a PR supersedes the run in progress; on main every run finishes.
+# An `edited` run shares the PR's group, so it too cancels a run in progress and
+# starts over: after a base change the old run diffed the wrong base, and after
+# a title edit the new run does the same work against the same head, so no
+# result is lost, only time.
 concurrency:
   group: e2e-emulator-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
