@@ -178,10 +178,19 @@ jobs:
           disable-animations: true
           script: bash example/scripts/ci-e2e.sh "${{ steps.atak.outputs.apk }}" "${{ steps.build.outputs.apk }}"
 
+      # This repo is public, so anyone can download the artifact. Fail, and skip
+      # the upload, if the folder holds anything but screenshots, UI dumps and
+      # logs: an APK, a jar, a keystore, a file matching a pinned private asset,
+      # or one over the size cap (#109).
+      - name: Check the artifacts hold nothing private
+        id: artifact-check
+        if: always()
+        run: ./scripts/check-ci-artifacts.sh "$RUNNER_TEMP/e2e-artifacts"
+
       # Screenshots, UI dumps and logcat only, to see what was on screen when a
       # run fails. Never the APKs or the AVD.
       - name: Upload screenshots and logcat
-        if: always()
+        if: always() && steps.artifact-check.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: e2e-artifacts
