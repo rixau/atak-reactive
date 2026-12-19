@@ -51,6 +51,7 @@ import {
 import { on, off } from '@atak-reactive/sdk';
 import { runPreferenceTypeTests } from './preferenceTypes';
 import { runCustomBridgeTests } from './customBridge';
+import { reportLines, summarize, type Phase } from './testPlan';
 
 interface TestResult {
   name: string;
@@ -77,7 +78,7 @@ export function IntegrationTestPage() {
   void trackedContact; // used to verify hook doesn't crash
   const chatMessages = useChat('__test_integration__');
   const geofenceAlerts = useGeofenceAlerts();
-  const [results, setResults] = useState<TestResult[]>([]);
+  const [results, setResults] = useState<(TestResult & { phase: Phase })[]>([]);
   const testMarkerUid = useRef<string | null>(null);
   const testShapeUid = useRef<string | null>(null);
   const testCircleUid = useRef<string | null>(null);
@@ -86,6 +87,7 @@ export function IntegrationTestPage() {
   const prefTests = useRef<Promise<void> | null>(null);
   const bridgeTests = useRef<Promise<void> | null>(null);
   const navTests = useRef<Promise<void> | null>(null);
+  const dropdownTests = useRef<Promise<void> | null>(null);
   // Drives the banner and the COMPLETE line. phase.current is a ref, so setting
   // it to 'done' alone does not re-render.
   const [done, setDone] = useState(false);
@@ -98,15 +100,24 @@ export function IntegrationTestPage() {
     | 'done'
   >('setup');
 
-  const addResult = (r: TestResult) => {
+  // What the contacts phase found, for the expected count (testPlan.ts). Set
+  // in that phase's effect; the count is only final once the run is done.
+  const contactsSeen = useRef<number | null>(null);
+
+  // Every check goes through here, tagged with its phase, so the final count can
+  // be held against TEST_PLAN. Always an updater, never a replacing
+  // setResults([...]): that would drop any result recorded before it (#107).
+  const addResult = (phase: Phase, r: TestResult) => {
     log(r.pass, r.name, r.detail);
-    setResults(prev => [...prev, r]);
+    setResults(prev => [...prev, { ...r, phase }]);
   };
 
   // Phase 1: Synchronous tests + drop a marker
   useEffect(() => {
     if (phase.current !== 'setup') return;
     phase.current = 'verify-stream';
+    const check = (pass: boolean, name: string, detail?: string) =>
+      addResult('setup', { name, pass, detail });
 
     // --- Preference types (#65) ---
     // Independent of the map-item chain below, so it runs alongside it and
@@ -115,22 +126,22 @@ export function IntegrationTestPage() {
     // phase waits on this promise, and without the catch COMPLETE would never
     // print and integration-test.sh would report a TIMEOUT instead.
     prefTests.current = runPreferenceTypeTests()
-      .then(rs => rs.forEach(addResult))
-      .catch(e => addResult({ name: 'preference type tests ran', pass: false, detail: String(e) }));
+      .then(rs => rs.forEach(r => addResult('prefTypes', r)))
+      .catch(e => addResult('prefTypes', { name: 'preference type tests ran', pass: false, detail: String(e) }));
 
     // --- Custom bridge (#81) ---
     // Also independent, and also awaited by the final phase.
     bridgeTests.current = runCustomBridgeTests()
-      .then(rs => rs.forEach(addResult))
-      .catch(e => addResult({ name: 'custom bridge tests ran', pass: false, detail: String(e) }));
+      .then(rs => rs.forEach(r => addResult('customBridge', r)))
+      .catch(e => addResult('customBridge', { name: 'custom bridge tests ran', pass: false, detail: String(e) }));
 
     // --- Bridge basics ---
     const native = isNative();
-    log(native, 'isNative', String(native));
+    check(native, 'isNative', String(native));
 
     // --- Markers ---
     const uid = addMarker({ lat: 38.8977, lng: -77.0365, title: 'TEST_MARKER' });
-    log(!!uid, 'addMarker returns uid', uid ?? 'null');
+    check(!!uid, 'addMarker returns uid', uid ?? 'null');
     if (uid) {
       testMarkerUid.current = uid;
       setTrackUid(uid);
@@ -138,41 +149,40 @@ export function IntegrationTestPage() {
 
     // --- Coordinate conversions ---
     const mgrs = toMGRS(38.8977, -77.0365);
-    log(mgrs.length > 0, 'toMGRS', mgrs);
+    check(mgrs.length > 0, 'toMGRS', mgrs);
 
     const utm = toUTM(38.8977, -77.0365);
-    log(utm.length > 0, 'toUTM', utm);
+    check(utm.length > 0, 'toUTM', utm);
 
     const fromMgrs = fromMGRS(mgrs);
-    log(fromMgrs !== null && Math.abs(fromMgrs.lat - 38.8977) < 0.01, 'fromMGRS roundtrip',
+    check(fromMgrs !== null && Math.abs(fromMgrs.lat - 38.8977) < 0.01, 'fromMGRS roundtrip',
       fromMgrs ? `${fromMgrs.lat.toFixed(4)}, ${fromMgrs.lng.toFixed(4)}` : 'null');
 
     const fromUtm = fromUTM(utm);
-    log(fromUtm !== null, 'fromUTM', fromUtm ? `${fromUtm.lat.toFixed(4)}, ${fromUtm.lng.toFixed(4)}` : 'null');
+    check(fromUtm !== null, 'fromUTM', fromUtm ? `${fromUtm.lat.toFixed(4)}, ${fromUtm.lng.toFixed(4)}` : 'null');
 
     const fmt = formatCoordinate(38.8977, -77.0365);
-    log(fmt.length > 0, 'formatCoordinate', fmt);
+    check(fmt.length > 0, 'formatCoordinate', fmt);
 
     const dist = distanceTo({ lat: 38.0, lng: -77.0 }, { lat: 39.0, lng: -77.0 });
-    log(dist !== null && dist.distance > 0, 'distanceTo',
+    check(dist !== null && dist.distance > 0, 'distanceTo',
       dist ? `${Math.round(dist.distance)}m, ${Math.round(dist.bearing)}°` : 'null');
 
-    log(typeof coordFormat === 'string' && coordFormat.length > 0, 'useCoordinateFormat', coordFormat);
+    check(typeof coordFormat === 'string' && coordFormat.length > 0, 'useCoordinateFormat', coordFormat);
 
     // --- Preferences ---
     // The callsign is always set. coordinateFormat is not until the user changes
     // it, and this check only passed on it because an absent key read back as
     // undefined rather than null.
     const pref = getPreference('locationCallsign');
-    const prefOk = typeof pref === 'string' && pref.length > 0;
-    log(prefOk, 'getPreference', pref ?? 'null');
+    check(typeof pref === 'string' && pref.length > 0, 'getPreference', pref ?? 'null');
 
     // --- Map groups ---
-    log(Array.isArray(groups), 'useMapGroups returns array', `${groups.length} groups`);
+    check(Array.isArray(groups), 'useMapGroups returns array', `${groups.length} groups`);
 
     // --- Self location ---
     // May be null on emulator without GPS mock, so just check it doesn't crash
-    log(true, 'useSelfLocation no crash', location ? `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}` : 'null (no GPS)');
+    check(true, 'useSelfLocation no crash', location ? `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}` : 'null (no GPS)');
 
     // --- CoT send (single device, just verify no crash) ---
     const cotResult = sendCot({
@@ -188,78 +198,89 @@ export function IntegrationTestPage() {
       team: 'Cyan',
       detail: {},
     }, 'internal');
-    log(cotResult === true, 'sendCot internal', String(cotResult));
+    check(cotResult === true, 'sendCot internal', String(cotResult));
 
     // --- Intent send (just verify no crash) ---
     try {
       sendBroadcast('dev.atakreactive.example.TEST_INTENT', { test: true });
-      log(true, 'sendBroadcast no crash');
+      check(true, 'sendBroadcast no crash');
     } catch (e) {
-      log(false, 'sendBroadcast', String(e));
+      check(false, 'sendBroadcast no crash', String(e));
     }
 
     // --- Preferences write/read roundtrip ---
     const prefKey = 'test.spike1.integration';
     const setPrefResult = setPreference(prefKey, 'test_value');
-    log(setPrefResult, 'setPreference returns true', String(setPrefResult));
+    check(setPrefResult, 'setPreference returns true', String(setPrefResult));
 
     const readBack = getPreference(prefKey);
-    log(readBack === 'test_value', 'getPreference reads back written value', readBack ?? 'null');
+    check(readBack === 'test_value', 'getPreference reads back written value', readBack ?? 'null');
 
     const removePrefResult = removePreference(prefKey);
-    log(removePrefResult, 'removePreference returns true', String(removePrefResult));
+    check(removePrefResult, 'removePreference returns true', String(removePrefResult));
 
     const afterRemove = getPreference(prefKey);
-    log(afterRemove === null, 'getPreference returns null after remove', afterRemove ?? 'null');
+    check(afterRemove === null, 'getPreference returns null after remove', afterRemove ?? 'null');
 
     // --- Dropdown sizing ---
     // The resize itself is queued on the UI thread (#70). getDropdownSize() must
     // reflect the request straight away, and ATAK must then confirm it with a
     // dropDownSizeChanged event. The size is only restored once that has arrived,
-    // so the restore cannot overtake the resize being checked.
-    try {
+    // so the restore cannot overtake the resize being checked. The event's two
+    // checks are awaited by the final phase, so they land before the count.
+    dropdownTests.current = new Promise<void>(resolve => {
       const isFull = (s: { width: number; height: number }) =>
         s.width === 1.0 && s.height === 1.0;
-      const restore = () => setDropdownSize('half', 'full');
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const onResized = (s: { width: number; height: number }) => {
-        if (!isFull(s)) return;
+      let settled = false;
+      const settle = (event: TestResult, after: TestResult) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         off('dropDownSizeChanged', onResized);
-        log(true, 'dropDownSizeChanged after setDropdownSize', `${s.width}x${s.height}`);
-        const after = getDropdownSize();
-        log(isFull(after), 'getDropdownSize after dropDownSizeChanged',
-          `${after.width}x${after.height}`);
-        restore();
+        addResult('dropdown', event);
+        addResult('dropdown', after);
+        try { setDropdownSize('half', 'full'); } catch { /* reported above */ }
+        resolve();
       };
-      on('dropDownSizeChanged', onResized);
-      timer = setTimeout(() => {
-        off('dropDownSizeChanged', onResized);
-        log(false, 'dropDownSizeChanged after setDropdownSize', 'no event within 2s');
-        restore();
-      }, 2000);
+      const onResized = (s: { width: number; height: number }) => {
+        if (!isFull(s)) return;
+        const after = getDropdownSize();
+        settle(
+          { name: 'dropDownSizeChanged after setDropdownSize', pass: true, detail: `${s.width}x${s.height}` },
+          { name: 'getDropdownSize after dropDownSizeChanged', pass: isFull(after), detail: `${after.width}x${after.height}` },
+        );
+      };
+      try {
+        on('dropDownSizeChanged', onResized);
+        timer = setTimeout(() => settle(
+          { name: 'dropDownSizeChanged after setDropdownSize', pass: false, detail: 'no event within 2s' },
+          { name: 'getDropdownSize after dropDownSizeChanged', pass: false, detail: 'no event to check after' },
+        ), 2000);
 
-      setDropdownSize('full', 'full');
-      const size = getDropdownSize();
-      log(isFull(size), 'setDropdownSize + getDropdownSize', `${size.width}x${size.height}`);
-    } catch (e) {
-      log(false, 'dropdown sizing', String(e));
-    }
+        setDropdownSize('full', 'full');
+        const size = getDropdownSize();
+        addResult('dropdown', { name: 'setDropdownSize + getDropdownSize', pass: isFull(size), detail: `${size.width}x${size.height}` });
+      } catch (e) {
+        addResult('dropdown', { name: 'setDropdownSize + getDropdownSize', pass: false, detail: String(e) });
+        settle(
+          { name: 'dropDownSizeChanged after setDropdownSize', pass: false, detail: 'not checked: setDropdownSize threw' },
+          { name: 'getDropdownSize after dropDownSizeChanged', pass: false, detail: 'not checked: setDropdownSize threw' },
+        );
+      }
+    });
 
     // --- Nav visibility ---
     try {
       const initialNav = getNavVisible();
-      log(typeof initialNav === 'boolean', 'getNavVisible returns boolean', String(initialNav));
+      check(typeof initialNav === 'boolean', 'getNavVisible returns boolean', String(initialNav));
     } catch (e) {
-      log(false, 'getNavVisible returns boolean', String(e));
+      check(false, 'getNavVisible returns boolean', String(e));
     }
     // The hide makes an intent round-trip through ATAK, so wait for it rather
     // than read back after a fixed delay: 200 ms was too short under CI load
-    // and failed about half the runs (#105). Counted through addResult, and
-    // awaited by the final phase, so a failure fails the suite. Everything,
-    // the hide included, runs after the first await, so the result (or the
-    // error) lands after the setResults() below rather than being replaced by
-    // it. The nav bar is shown again whatever happens.
+    // and failed about half the runs (#105). Awaited by the final phase, so a
+    // failure fails the suite. The nav bar is shown again whatever happens.
     navTests.current = (async () => {
       await new Promise(r => setTimeout(r, 0));
       try {
@@ -270,9 +291,9 @@ export function IntegrationTestPage() {
           await new Promise(r => setTimeout(r, 50));
           afterHide = getNavVisible();
         } while (afterHide !== false && Date.now() < deadline);
-        addResult({ name: 'setNavVisible(false) hides nav', pass: afterHide === false, detail: String(afterHide) });
+        addResult('nav', { name: 'setNavVisible(false) hides nav', pass: afterHide === false, detail: String(afterHide) });
       } catch (e) {
-        addResult({ name: 'setNavVisible(false) hides nav', pass: false, detail: String(e) });
+        addResult('nav', { name: 'setNavVisible(false) hides nav', pass: false, detail: String(e) });
       } finally {
         try { setNavVisible(true); } catch { /* reported above */ }
       }
@@ -281,26 +302,9 @@ export function IntegrationTestPage() {
     // --- Back button ---
     // A page can't send itself a real back press, and calling closeDropdown()
     // would close the panel mid-run, so only check the bridge has both methods.
-    log(typeof window._atak?.closeDropdown === 'function', 'bridge has closeDropdown');
-    log(typeof window._atak?.setBackHandlerEnabled === 'function',
+    check(typeof window._atak?.closeDropdown === 'function', 'bridge has closeDropdown');
+    check(typeof window._atak?.setBackHandlerEnabled === 'function',
       'bridge has setBackHandlerEnabled');
-
-    setResults([
-      { name: 'isNative', pass: native, detail: String(native) },
-      { name: 'addMarker returns uid', pass: !!uid, detail: uid ?? 'null' },
-      { name: 'toMGRS', pass: mgrs.length > 0, detail: mgrs },
-      { name: 'toUTM', pass: utm.length > 0, detail: utm },
-      { name: 'fromMGRS roundtrip', pass: fromMgrs !== null && Math.abs(fromMgrs!.lat - 38.8977) < 0.01, detail: fromMgrs ? `${fromMgrs.lat.toFixed(4)}` : 'null' },
-      { name: 'fromUTM', pass: fromUtm !== null, detail: fromUtm ? `${fromUtm.lat.toFixed(4)}` : 'null' },
-      { name: 'formatCoordinate', pass: fmt.length > 0, detail: fmt },
-      { name: 'distanceTo', pass: dist !== null && dist!.distance > 0, detail: dist ? `${Math.round(dist.distance)}m` : 'null' },
-      { name: 'useCoordinateFormat', pass: coordFormat.length > 0, detail: coordFormat },
-      { name: 'getPreference', pass: prefOk, detail: pref ?? 'null' },
-      { name: 'useMapGroups', pass: Array.isArray(groups), detail: `${groups.length} groups` },
-      { name: 'useSelfLocation', pass: true, detail: location ? `${location.lat.toFixed(4)}` : 'null' },
-      { name: 'sendCot internal', pass: cotResult === true },
-      { name: 'sendBroadcast no crash', pass: true },
-    ]);
   }, []);
 
   // Phase 2: Verify marker appears in useMapItems stream
@@ -311,11 +315,11 @@ export function IntegrationTestPage() {
     if (found) {
       phase.current = 'verify-update';
 
-      addResult({ name: 'useMapItems sees marker', pass: true });
+      addResult('marker', { name: 'useMapItems sees marker', pass: true });
 
       // Update the marker
       const updated = updateMarker(testMarkerUid.current!, { title: 'UPDATED_MARKER' });
-      addResult({ name: 'updateMarker returns true', pass: updated });
+      addResult('marker', { name: 'updateMarker returns true', pass: updated });
     }
   }, [items]);
 
@@ -326,7 +330,7 @@ export function IntegrationTestPage() {
     if (trackedItem.title === 'UPDATED_MARKER') {
       phase.current = 'verify-meta';
 
-      addResult({ name: 'useMapItem sees update', pass: true, detail: trackedItem.title });
+      addResult('marker', { name: 'useMapItem sees update', pass: true, detail: trackedItem.title });
 
       // Set metadata
       setItemMeta(testMarkerUid.current!, 'test-key', 'test-value');
@@ -342,7 +346,7 @@ export function IntegrationTestPage() {
     if (meta === 'test-value') {
       phase.current = 'verify-remove';
 
-      addResult({ name: 'setItemMeta + getItemMeta', pass: true, detail: meta });
+      addResult('marker', { name: 'setItemMeta + getItemMeta', pass: true, detail: meta });
 
       // Remove the marker
       removeMarker(testMarkerUid.current!);
@@ -356,7 +360,7 @@ export function IntegrationTestPage() {
     const found = items.find(i => i.uid === testMarkerUid.current);
     if (!found) {
       phase.current = 'shape-create';
-      addResult({ name: 'removeMarker removes from stream', pass: true });
+      addResult('marker', { name: 'removeMarker removes from stream', pass: true });
 
       // --- Shape: create polygon ---
       const uid = addShape({
@@ -370,7 +374,7 @@ export function IntegrationTestPage() {
         strokeColor: '#FFFF0000',
         fillColor: '#3300FF00',
       });
-      addResult({ name: 'addShape returns uid', pass: !!uid, detail: uid ?? 'null' });
+      addResult('shape', { name: 'addShape returns uid', pass: !!uid, detail: uid ?? 'null' });
       if (uid) {
         testShapeUid.current = uid;
         phase.current = 'shape-verify-stream';
@@ -385,10 +389,10 @@ export function IntegrationTestPage() {
     const found = items.find(i => i.uid === testShapeUid.current);
     if (found) {
       phase.current = 'shape-update';
-      addResult({ name: 'useMapItems sees shape', pass: true, detail: found.type });
+      addResult('shape', { name: 'useMapItems sees shape', pass: true, detail: found.type });
 
       const ok = updateShape(testShapeUid.current!, { strokeColor: '#FF00FF00', title: 'UPDATED_SHAPE' });
-      addResult({ name: 'updateShape returns true', pass: ok });
+      addResult('shape', { name: 'updateShape returns true', pass: ok });
       if (ok) phase.current = 'shape-verify-update';
     }
   }, [items]);
@@ -400,7 +404,7 @@ export function IntegrationTestPage() {
     const found = items.find(i => i.uid === testShapeUid.current);
     if (found && found.title === 'UPDATED_SHAPE') {
       phase.current = 'shape-remove';
-      addResult({ name: 'useMapItems sees shape update', pass: true, detail: found.title });
+      addResult('shape', { name: 'useMapItems sees shape update', pass: true, detail: found.title });
 
       removeShape(testShapeUid.current!);
       phase.current = 'shape-verify-remove';
@@ -414,7 +418,7 @@ export function IntegrationTestPage() {
     const found = items.find(i => i.uid === testShapeUid.current);
     if (!found) {
       phase.current = 'circle-create';
-      addResult({ name: 'removeShape removes from stream', pass: true });
+      addResult('shape', { name: 'removeShape removes from stream', pass: true });
 
       // --- Circle: create ---
       const uid = addCircle({
@@ -422,7 +426,7 @@ export function IntegrationTestPage() {
         radius: 500,
         title: 'TEST_CIRCLE',
       });
-      addResult({ name: 'addCircle returns uid', pass: !!uid, detail: uid ?? 'null' });
+      addResult('circle', { name: 'addCircle returns uid', pass: !!uid, detail: uid ?? 'null' });
       if (uid) {
         testCircleUid.current = uid;
         phase.current = 'circle-verify-stream';
@@ -436,7 +440,7 @@ export function IntegrationTestPage() {
 
     const found = items.find(i => i.uid === testCircleUid.current);
     if (found) {
-      addResult({ name: 'useMapItems sees circle', pass: true, detail: `radius=${found.radius}` });
+      addResult('circle', { name: 'useMapItems sees circle', pass: true, detail: `radius=${found.radius}` });
 
       removeShape(testCircleUid.current!);
       phase.current = 'circle-verify-remove';
@@ -450,7 +454,7 @@ export function IntegrationTestPage() {
     const found = items.find(i => i.uid === testCircleUid.current);
     if (!found) {
       phase.current = 'route-create';
-      addResult({ name: 'removeShape(circle) removes from stream', pass: true });
+      addResult('circle', { name: 'removeShape(circle) removes from stream', pass: true });
 
       // --- Route: create ---
       const uid = addRoute({
@@ -463,7 +467,7 @@ export function IntegrationTestPage() {
         method: 'Driving',
         direction: 'Infil',
       });
-      addResult({ name: 'addRoute returns uid', pass: !!uid, detail: uid ?? 'null' });
+      addResult('route', { name: 'addRoute returns uid', pass: !!uid, detail: uid ?? 'null' });
       if (uid) {
         testRouteUid.current = uid;
         phase.current = 'route-verify-stream';
@@ -477,20 +481,20 @@ export function IntegrationTestPage() {
 
     const found = items.find(i => i.uid === testRouteUid.current);
     if (found) {
-      addResult({ name: 'useMapItems sees route', pass: true, detail: found.routeMethod ?? '' });
+      addResult('route', { name: 'useMapItems sees route', pass: true, detail: found.routeMethod ?? '' });
 
       const upOk = updateRoute(testRouteUid.current!, { title: 'UPDATED_ROUTE' });
-      addResult({ name: 'updateRoute returns true', pass: upOk });
+      addResult('route', { name: 'updateRoute returns true', pass: upOk });
 
       const wpOk = addWaypoint(testRouteUid.current!, { lat: 38.91, lng: -77.0 });
-      addResult({ name: 'addWaypoint returns true', pass: wpOk });
+      addResult('route', { name: 'addWaypoint returns true', pass: wpOk });
 
       // Navigation: start then immediately stop (just verify bridge calls work)
       const navStart = startNavigation(testRouteUid.current!);
-      addResult({ name: 'startNavigation returns true', pass: navStart });
+      addResult('route', { name: 'startNavigation returns true', pass: navStart });
 
       const navStop = stopNavigation();
-      addResult({ name: 'stopNavigation returns true', pass: navStop });
+      addResult('route', { name: 'stopNavigation returns true', pass: navStop });
 
       // Remove route
       removeRoute(testRouteUid.current!);
@@ -504,10 +508,10 @@ export function IntegrationTestPage() {
 
     const found = items.find(i => i.uid === testRouteUid.current);
     if (!found) {
-      addResult({ name: 'removeRoute removes from stream', pass: true });
+      addResult('route', { name: 'removeRoute removes from stream', pass: true });
 
       // Navigation state check (should be inactive after stopNavigation)
-      addResult({
+      addResult('route', {
         name: 'useNavigationState returns state',
         pass: typeof nav.active === 'boolean',
         detail: `active=${nav.active}`,
@@ -521,9 +525,10 @@ export function IntegrationTestPage() {
   useEffect(() => {
     if (phase.current !== 'contacts-test') return;
     phase.current = 'chat-test';
+    contactsSeen.current = contacts.length;
 
     // useContacts returns array (may be empty on emulator with no peers)
-    addResult({
+    addResult('contacts', {
       name: 'useContacts returns array',
       pass: Array.isArray(contacts),
       detail: `${contacts.length} contacts`,
@@ -536,7 +541,7 @@ export function IntegrationTestPage() {
         && typeof first.name === 'string'
         && typeof first.status === 'string'
         && typeof first.type === 'string';
-      addResult({
+      addResult('contacts', {
         name: 'contact data shape valid',
         pass: hasShape,
         detail: `${first.name} (${first.status}, ${first.team ?? 'no team'})`,
@@ -544,13 +549,13 @@ export function IntegrationTestPage() {
 
       // Track the first contact with useContact
       setTrackContactUid(first.uid);
-      addResult({
+      addResult('contacts', {
         name: 'useContact tracks contact',
         pass: true,
         detail: `tracking ${first.uid}`,
       });
     } else {
-      addResult({
+      addResult('contacts', {
         name: 'contact data shape valid',
         pass: true,
         detail: 'skipped (no contacts on device)',
@@ -568,7 +573,7 @@ export function IntegrationTestPage() {
     phase.current = 'geofence-test';
 
     // useChat returns array (empty for test conversation)
-    addResult({
+    addResult('chat', {
       name: 'useChat returns array',
       pass: Array.isArray(chatMessages),
       detail: `${chatMessages.length} messages`,
@@ -577,41 +582,41 @@ export function IntegrationTestPage() {
     // getChatHistory returns array
     try {
       const history = getChatHistory('__test_integration__', 10);
-      addResult({
+      addResult('chat', {
         name: 'getChatHistory returns array',
         pass: Array.isArray(history),
         detail: `${history.length} messages`,
       });
     } catch (e) {
-      addResult({ name: 'getChatHistory returns array', pass: false, detail: String(e) });
+      addResult('chat', { name: 'getChatHistory returns array', pass: false, detail: String(e) });
     }
 
     // getConversations returns array
     try {
       const convos = getConversations();
-      addResult({
+      addResult('chat', {
         name: 'getConversations returns array',
         pass: Array.isArray(convos),
         detail: `${convos.length} conversations`,
       });
     } catch (e) {
-      addResult({ name: 'getConversations returns array', pass: false, detail: String(e) });
+      addResult('chat', { name: 'getConversations returns array', pass: false, detail: String(e) });
     }
 
     // sendMessage does not crash (send to non-existent conversation, just bridge test)
     try {
       sendMessage('__test_integration__', 'integration test message');
-      addResult({ name: 'sendMessage no crash', pass: true });
+      addResult('chat', { name: 'sendMessage no crash', pass: true });
     } catch (e) {
-      addResult({ name: 'sendMessage no crash', pass: false, detail: String(e) });
+      addResult('chat', { name: 'sendMessage no crash', pass: false, detail: String(e) });
     }
 
     // openConversation does not crash
     try {
       openConversation('__test_nonexistent__');
-      addResult({ name: 'openConversation no crash', pass: true });
+      addResult('chat', { name: 'openConversation no crash', pass: true });
     } catch (e) {
-      addResult({ name: 'openConversation no crash', pass: false, detail: String(e) });
+      addResult('chat', { name: 'openConversation no crash', pass: false, detail: String(e) });
     }
   }, [phase.current === 'chat-test' ? 'run' : '']);
 
@@ -621,7 +626,7 @@ export function IntegrationTestPage() {
     phase.current = 'prefs-test';
 
     // useGeofenceAlerts returns array (empty — no active fences in test)
-    addResult({
+    addResult('geofence', {
       name: 'useGeofenceAlerts returns array',
       pass: Array.isArray(geofenceAlerts),
       detail: `${geofenceAlerts.length} alerts`,
@@ -644,41 +649,47 @@ export function IntegrationTestPage() {
           trigger: 'both',
           monitoredTypes: 'all',
         });
-        addResult({ name: 'createGeofence no crash', pass: true, detail: `on ${circleUid}` });
+        addResult('geofence', { name: 'createGeofence no crash', pass: true, detail: `on ${circleUid}` });
       } catch (e) {
-        addResult({ name: 'createGeofence no crash', pass: false, detail: String(e) });
+        addResult('geofence', { name: 'createGeofence no crash', pass: false, detail: String(e) });
       }
 
       try {
         removeGeofence(circleUid);
-        addResult({ name: 'removeGeofence no crash', pass: true });
+        addResult('geofence', { name: 'removeGeofence no crash', pass: true });
       } catch (e) {
-        addResult({ name: 'removeGeofence no crash', pass: false, detail: String(e) });
+        addResult('geofence', { name: 'removeGeofence no crash', pass: false, detail: String(e) });
       }
 
       // Clean up the test circle
       removeShape(circleUid);
     } else {
-      addResult({ name: 'createGeofence no crash', pass: false, detail: 'could not create test circle' });
+      addResult('geofence', { name: 'createGeofence no crash', pass: false, detail: 'could not create test circle' });
+      addResult('geofence', { name: 'removeGeofence no crash', pass: false, detail: 'could not create test circle' });
     }
 
-    // Wait for the preference type, custom bridge and nav visibility tests
-    // started in phase 1, then the final count
-    Promise.all([prefTests.current!, bridgeTests.current!, navTests.current]).then(() => {
+    // Wait for the preference type, custom bridge, dropdown and nav visibility
+    // tests started in phase 1, then the final count
+    Promise.all([prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(() => {
       phase.current = 'done';
       setDone(true);
     });
   }, [phase.current === 'geofence-test' ? 'run' : '']);
 
-  const passed = results.filter(r => r.pass).length;
-  const total = results.length;
-
+  const summary = summarize(results, { contacts: contactsSeen.current });
+  const { passed, total } = summary;
   const failed = total - passed;
+  // Phases that recorded a different number of results than TEST_PLAN says.
+  const offCount = summary.phases.filter(p => p.ran !== p.expected);
+  const ok = failed === 0 && offCount.length === 0;
 
   // Logged from the render that shows the final count, so it covers every result
-  // added before setDone, including the preference tests'.
+  // added before setDone, including the preference tests'. Each phase's count
+  // goes out before COMPLETE, which integration-test.sh waits for, and is held
+  // against TEST_PLAN there (#107).
   useEffect(() => {
-    if (done) console.log(`INTEGRATION_TEST:COMPLETE:${passed}/${total} passed`);
+    if (!done) return;
+    reportLines(summary).forEach(line => console.log(line));
   }, [done]);
 
   return (
@@ -687,16 +698,20 @@ export function IntegrationTestPage() {
         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
         padding: '10px 12px', marginBottom: 12, borderRadius: 8,
         background: done
-          ? (failed === 0 ? '#1a3a2a' : '#3a1a1a')
+          ? (ok ? '#1a3a2a' : '#3a1a1a')
           : '#16213e',
       }}>
         <span style={{ color: '#edf2f4', fontSize: 14, fontWeight: 600 }}>
-          {done ? (failed === 0 ? 'All Passed' : `${failed} Failed`) : 'Running...'}
+          {!done ? 'Running...'
+            : failed > 0 ? `${failed} Failed`
+            : offCount.length > 0
+              ? `Count off: ${offCount.map(p => `${p.phase} ${p.ran}/${p.expected}`).join(', ')}`
+              : 'All Passed'}
         </span>
         <span style={{
           fontSize: 20, fontWeight: 700,
           color: !done ? '#8d99ae'
-            : failed === 0 ? '#4ade80' : '#f87171',
+            : ok ? '#4ade80' : '#f87171',
         }}>
           {passed}/{total}
         </span>
