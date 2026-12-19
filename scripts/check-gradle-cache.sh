@@ -5,10 +5,11 @@
 # Usage: scripts/check-gradle-cache.sh [workflow.yml...]
 #        (default: .github/workflows/*.yml and *.yaml)
 #
-# A job handles private files when, outside comments, it mentions
-# download-sdk.sh, build-example.sh, CI_SDK_TOKEN, tak-ci-resources or
-# atak-ci-resources, or its workflow-wide `env:` does. Such a job must not:
-#   - use gradle/actions/setup-gradle (or gradle/gradle-build-action) without
+# A job handles private files when it mentions download-sdk.sh,
+# build-example.sh, CI_SDK_TOKEN, tak-ci-resources (or atak-ci-resources) or
+# atakSdkPath, or its workflow-wide `env:` does. Such a job must not:
+#   - use gradle/actions/setup-gradle, gradle/actions/dependency-submission,
+#     gradle/actions itself or gradle/gradle-build-action without
 #     `cache-disabled: true` in that step;
 #   - use actions/setup-java with `cache: gradle`;
 #   - use actions/cache (or actions/cache/save) on a path under .gradle.
@@ -39,13 +40,13 @@ for f in "$@"; do
         # for in the whole line instead.
         function strip(s) { sub(/(^|[ \t])#.*$/, "", s); return s }
         function is_private(s) {
-            return s ~ /download-sdk\.sh|build-example\.sh|CI_SDK_TOKEN|tak-ci-resources/
+            return s ~ /download-sdk\.sh|build-example\.sh|CI_SDK_TOKEN|tak-ci-resources|atakSdkPath/
         }
         function end_step() {
             if (step == "") return
-            if (step ~ /uses:[ \t]*["\047]?gradle\/(actions\/setup-gradle|gradle-build-action)@/ &&
+            if (step ~ /uses:[ \t]*["\047]?gradle\/(actions(\/(setup-gradle|dependency-submission))?|gradle-build-action)@/ &&
                 step !~ /\ncache-disabled:[ \t]*["\047]?true["\047]?[ \t]*\n/)
-                problems = problems "setup-gradle without cache-disabled: true\n"
+                problems = problems "a Gradle action without cache-disabled: true\n"
             if (step ~ /uses:[ \t]*["\047]?actions\/setup-java@/ &&
                 step ~ /\ncache:[ \t]*["\047]?gradle/)
                 problems = problems "setup-java with cache: gradle\n"

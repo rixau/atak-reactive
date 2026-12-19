@@ -38,7 +38,7 @@ jobs:
       - run: ./scripts/download-sdk.sh 5.6.0'
     run private-default
     expect_rc "a private job with setup-gradle's default caching" $? 1
-    check "...names the job and the step" 'flagged build "setup-gradle without cache-disabled: true"'
+    check "...names the job and the step" 'flagged build "a Gradle action without cache-disabled: true"'
 
     wf private-disabled '
 jobs:
@@ -197,6 +197,36 @@ jobs:
       - run: ./scripts/download-sdk.sh 5.6.0'
     run legacy
     expect_rc "the older gradle-build-action" $? 1
+
+    for a in gradle/actions gradle/actions/dependency-submission; do
+        wf other-entry "
+jobs:
+  build:
+    steps:
+      - uses: $a@v6
+      - run: ./scripts/download-sdk.sh 5.6.0"
+        run other-entry
+        expect_rc "$a without cache-disabled" $? 1
+    done
+
+    wf wrapper-validation '
+jobs:
+  build:
+    steps:
+      - uses: gradle/actions/wrapper-validation@v6
+      - run: ./scripts/download-sdk.sh 5.6.0'
+    run wrapper-validation
+    expect_rc "wrapper-validation (no cache) is not flagged" $? 0
+
+    wf sdk-path '
+jobs:
+  build:
+    steps:
+      - uses: actions/download-artifact@v4
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew build -PatakSdkPath=sdks/5.6.0/main.jar'
+    run sdk-path
+    expect_rc "a job that builds with -PatakSdkPath from elsewhere" $? 1
 
     wf setup-java '
 jobs:
