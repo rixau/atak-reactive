@@ -75,6 +75,26 @@ check "...is caught by its contents" 'refused keys.xml "a Java keystore"'
 clean; printf 'dex\n035\0' >"$W/art/classes.log"; run
 expect_rc "a DEX file renamed to .log" $? 1
 
+clean; printf '\x1f\x8b\x08\x00made-up' >"$W/art/logs.txt"; run
+expect_rc "a gzip archive named .txt" $? 1
+check "...is caught by its contents" 'refused logs.txt "a gzip archive"'
+
+clean; printf '\xfd7zXZ\x00made-up' >"$W/art/a.log"; run
+expect_rc "an xz archive named .log" $? 1
+check "...is caught by its contents" 'refused a.log "an xz archive"'
+
+clean; printf '\x28\xb5\x2f\xfdmade-up' >"$W/art/b.json"; run
+expect_rc "a zstd archive named .json" $? 1
+check "...is caught by its contents" 'refused b.json "a zstd archive"'
+
+clean; printf '7z\xbc\xaf\x27\x1cmade-up' >"$W/art/c.xml"; run
+expect_rc "a 7z archive named .xml" $? 1
+check "...is caught by its contents" 'refused c.xml "a 7z archive"'
+
+clean; mkdir -p "$W/tarsrc"; echo "made-up" >"$W/tarsrc/f"; tar -C "$W/tarsrc" -cf "$W/art/d.txt" f; run
+expect_rc "a real tar archive named .txt" $? 1
+check "...is caught by ustar at offset 257" 'refused d.txt "a tar archive"'
+
 clean; echo x >"$W/art/android_keystore"; run
 expect_rc "a file with no extension (android_keystore)" $? 1
 check "...is refused" 'refused android_keystore "not a screenshot"'
@@ -101,6 +121,13 @@ expect_rc "a file exactly at the cap" $? 0
 clean; printf 'PK\x03\x04' >"$W/art/a.apk"; printf 'PK\x03\x04' >"$W/art/b.jar"; run
 expect_rc "two bad files" $? 1
 check "...both reported" 'refused a.apk "" && refused b.jar "" && grep -q "2 problem(s)" "$W/out"'
+
+clean; mkdir -p "$W/real"; printf 'PK\x03\x04' >"$W/real/x.apk"; ln -s "$W/real" "$W/linked"
+"$G" "$W/linked" >"$W/out" 2>&1
+expect_rc "an artifact folder that is itself a symlink" $? 1
+check "...is refused without being scanned" 'grep -q "linked is a symlink; not scanned" "$W/out"'
+"$G" "$W/linked/" >"$W/out" 2>&1
+expect_rc "...also when given with a trailing slash" $? 1
 
 "$G" >"$W/out" 2>&1
 expect_rc "no argument" $? 64
