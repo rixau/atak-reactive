@@ -44,7 +44,7 @@ chmod +x "$W/bin/adb"
 #               +<phase>   one extra result in <phase>
 #               !<phase>   one result of <phase> failed
 #               none       no results at all
-# Each line ends like a real one, with the WebView's console source.
+# Each line is in the format ReactiveDropDown logs, console source included.
 logcat() {
     CONTACTS="$1" EDITS="${2:-}" PLAN_URL="file://$PLAN" \
     node --experimental-strip-types --no-warnings --input-type=module -e '
@@ -59,8 +59,10 @@ for (const e of process.env.EDITS.split(" ").filter(Boolean)) {
   else if (e[0] === "+") results.push({ phase, pass: true });
   else if (e[0] === "!") results.find(r => r.phase === phase).pass = false;
 }
-for (const r of results) console.log(`12-19 00:06:12.129 I chromium: [INFO:CONSOLE(61)] "INTEGRATION_TEST:${r.pass ? "PASS" : "FAIL"}:a test", source: x.js (61)`);
-for (const l of reportLines(summarize(results, facts))) console.log(`12-19 00:06:13.000 I chromium: [INFO:CONSOLE(61)] "${l}", source: x.js (61)`);
+// As ReactiveDropDown logs them; the source URL has a digit/digit in it.
+const line = s => `12-19 12:12:48.968  5317  5317 D ReactiveDropDown: [JS LOG] ${s} (https://appassets.androidplatform.net/assets/web/assets/index-B9x2/1.js:61)`;
+for (const r of results) console.log(line(`INTEGRATION_TEST:${r.pass ? "PASS" : "FAIL"}:a test`));
+for (const l of reportLines(summarize(results, facts))) console.log(line(l));
 ' >"$W/logcat" || { echo "could not build the logcat fixture"; exit 1; }
 }
 run() { PATH="$W/bin:$PATH" TIMEOUT=2 bash "$SCRIPT" >"$W/out" 2>&1; }
