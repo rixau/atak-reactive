@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { createServer } from 'net';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
-import { makeFixture, runCli, BUILT_CLI_VERSION, type Fixture } from './__testkit.js';
+import { makeFixture, runCli, testPort, BUILT_CLI_VERSION, type Fixture } from './__testkit.js';
 
 const isWin = process.platform === 'win32';
 
@@ -123,7 +123,8 @@ describe.skipIf(isWin)('dev — port propagation', () => {
   it('carries devServerPort from local.properties to Gradle, adb and Vite', () => {
     const fx = makeFixture();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    runCli(fx, ['dev']);
+    const r = runCli(fx, ['dev']);
+    expect(r.status, r.out).toBe(0);
 
     expect(gradleCalls(fx).join()).toContain(`-PdevServerPort=${fx.port}`);
     expect(fx.calls()).toContain(`adb reverse tcp:${fx.port} tcp:${fx.port}`);
@@ -133,9 +134,10 @@ describe.skipIf(isWin)('dev — port propagation', () => {
 
   it('lets --port override local.properties', () => {
     const fx = makeFixture();
-    const override = fx.port + 1;
+    const override = testPort();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    runCli(fx, ['dev', '--port', String(override)]);
+    const r = runCli(fx, ['dev', '--port', String(override)]);
+    expect(r.status, r.out).toBe(0);
 
     expect(gradleCalls(fx).join()).toContain(`-PdevServerPort=${override}`);
     expect(gradleCalls(fx).join()).not.toContain(`-PdevServerPort=${fx.port}`);
@@ -145,7 +147,8 @@ describe.skipIf(isWin)('dev — port propagation', () => {
   it('removes its own tunnel on exit, and only its own', () => {
     const fx = makeFixture();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    runCli(fx, ['dev']);
+    const r = runCli(fx, ['dev']);
+    expect(r.status, r.out).toBe(0);
     expect(fx.calls()).toContain(`adb reverse --remove tcp:${fx.port}`);
   });
 });
@@ -156,7 +159,8 @@ describe.skipIf(isWin)('dev — APK selection', () => {
     // "aaa" sorts first but is older — readdir order would install the stale one
     fx.addApk('debug', 'aaa-old-debug.apk', Date.now() - 600_000);
     fx.addApk('debug', 'zzz-new-debug.apk', Date.now());
-    runCli(fx, ['dev']);
+    const r = runCli(fx, ['dev']);
+    expect(r.status, r.out).toBe(0);
 
     const install = fx.calls().find((c) => c.startsWith('adb install'));
     expect(install).toContain('zzz-new-debug.apk');
@@ -167,7 +171,8 @@ describe.skipIf(isWin)('dev — APK selection', () => {
 describe.skipIf(isWin)('dev serve — no build, no install', () => {
   it('opens the tunnel and starts Vite without touching Gradle or the APK', () => {
     const fx = makeFixture();
-    runCli(fx, ['dev', 'serve']);
+    const r = runCli(fx, ['dev', 'serve']);
+    expect(r.status, r.out).toBe(0);
 
     expect(gradleCalls(fx)).toHaveLength(0);
     expect(fx.calls().some((c) => c.startsWith('adb install'))).toBe(false);
@@ -277,8 +282,9 @@ describe.skipIf(isWin)('--port forms', () => {
   it('accepts --port=N as well as --port N', () => {
     const fx = makeFixture();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    const p = fx.port + 3;
-    runCli(fx, ['dev', `--port=${p}`]);
+    const p = testPort();
+    const r = runCli(fx, ['dev', `--port=${p}`]);
+    expect(r.status, r.out).toBe(0);
     expect(gradleCalls(fx).join()).toContain(`-PdevServerPort=${p}`);
     expect(fx.calls()).toContain(`adb reverse tcp:${p} tcp:${p}`);
   });
@@ -955,7 +961,8 @@ describe.skipIf(isWin)('dev install — build and install, no server', () => {
   it('builds and installs but never opens a tunnel or starts Vite', () => {
     const fx = makeFixture();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    runCli(fx, ['dev', 'install']);
+    const r = runCli(fx, ['dev', 'install']);
+    expect(r.status, r.out).toBe(0);
 
     expect(gradleCalls(fx).join()).toContain('assembleCivDebug');
     expect(fx.calls().some((c) => c.startsWith('adb install'))).toBe(true);
@@ -974,7 +981,8 @@ describe.skipIf(isWin)('dev install — build and install, no server', () => {
   it('still passes the resolved port to Gradle so the APK bakes it', () => {
     const fx = makeFixture();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    runCli(fx, ['dev', 'install']);
+    const r = runCli(fx, ['dev', 'install']);
+    expect(r.status, r.out).toBe(0);
     expect(gradleCalls(fx).join()).toContain(`-PdevServerPort=${fx.port}`);
   });
 });
@@ -991,8 +999,9 @@ describe.skipIf(isWin)('dev — subcommand routing', () => {
   it('treats a flag after dev as the full cycle, not a subcommand', () => {
     const fx = makeFixture();
     fx.addApk('debug', 'app-civ-debug.apk', Date.now());
-    const p = fx.port + 5;
-    runCli(fx, ['dev', '--port', String(p)]);
+    const p = testPort();
+    const r = runCli(fx, ['dev', '--port', String(p)]);
+    expect(r.status, r.out).toBe(0);
     expect(gradleCalls(fx).join()).toContain(`-PdevServerPort=${p}`);
     expect(fx.calls()).toContain(`adb reverse tcp:${p} tcp:${p}`);
   });

@@ -11,6 +11,8 @@ import { join, dirname } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import type { Server } from 'net';
+import { holdPort, releasePort } from './commands/preflight.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CLI_ENTRY = join(HERE, '..', 'dist', 'index.cjs');
@@ -23,6 +25,65 @@ export const CLI_ENTRY = join(HERE, '..', 'dist', 'index.cjs');
 export const BUILT_CLI_VERSION: string = JSON.parse(
   readFileSync(join(HERE, '..', 'package.json'), 'utf-8'),
 ).version;
+
+/*
+ * Dev server ports for tests.
+ *
+ * A port that is free when picked must still be free when the CLI's preflight
+ * binds it, or the CLI correctly aborts with "Port N is already in use" and the
+ * test fails on whatever it asserts next. Two things could take it in between:
+ *
+ *  - The kernel. Random ports used to come from 41000-48999, inside Linux's
+ *    ephemeral range (32768-60999), which the kernel hands to every outbound
+ *    connection on the machine. These ports sit below it, and below macOS's
+ *    (49152-65535), so nothing is ever assigned one implicitly.
+ *  - Another test process (a parallel test file, or a second vitest run). Each
+ *    module instance claims a block of BLOCK_SIZE ports by binding that block's
+ *    lock port and keeping it bound until the process exits, so no two
+ *    processes ever hand out the same port. The kernel releases the lock if the
+ *    process dies, so nothing goes stale.
+ *
+ * Ports in the block that something on the machine is already listening on are
+ * skipped up front.
+ */
+const PORT_BASE = 20000; // claimed ports: 20000-29999
+const BLOCK_SIZE = 100;
+const BLOCK_COUNT = 100;
+const LOCK_BASE = 10000; // lock ports: 10000-10099, one per block
+
+async function claimPortBlock(): Promise<number[]> {
+  for (let block = 0; block < BLOCK_COUNT; block++) {
+    const lock: Server | null = await holdPort(LOCK_BASE + block);
+    if (!lock) continue;
+    lock.unref(); // held for the life of the process, but never keeps it alive
+
+    const free: number[] = [];
+    for (let p = PORT_BASE + block * BLOCK_SIZE; p < PORT_BASE + (block + 1) * BLOCK_SIZE; p++) {
+      const probe = await holdPort(p);
+      if (probe) {
+        await releasePort(probe);
+        free.push(p);
+      }
+    }
+    return free;
+  }
+  throw new Error(`No free test port block: lock ports ${LOCK_BASE}-${LOCK_BASE + BLOCK_COUNT - 1} are all taken.`);
+}
+
+const portPool = await claimPortBlock();
+
+/**
+ * A port no other test, test process or outbound connection will take. Each
+ * call returns a new one; use it wherever a test needs a second port (a --port
+ * override, say) rather than deriving one from fx.port.
+ */
+export function testPort(): number {
+  const port = portPool.shift();
+  if (port === undefined) {
+    throw new Error(`Test port block exhausted — raise BLOCK_SIZE in __testkit.ts (now ${BLOCK_SIZE}).`);
+  }
+  return port;
+}
 
 export interface Fixture {
   root: string;
@@ -49,8 +110,8 @@ export interface FixtureOpts {
   /** Extra lines appended to app/build.gradle (e.g. a buildWebAssets task). */
   gradleExtra?: string;
   /**
-   * Dev server port. Defaults to a random high port — tests must never depend on
-   * whether 5173 happens to be free on the machine running them.
+   * Dev server port. Defaults to testPort() — tests must never depend on
+   * whether 5173, or any port picked at random, is free on the machine.
    */
   port?: number;
   /** Extra lines for local.properties, appended after devServerPort. */
@@ -73,7 +134,7 @@ export function makeFixture(opts: FixtureOpts = {}): Fixture {
     withWeb = true,
     aarVersion,
   } = opts;
-  const port = opts.port ?? 41000 + Math.floor(Math.random() * 8000);
+  const port = opts.port ?? testPort();
 
   const root = mkdtempSync(join(tmpdir(), 'atak-cli-'));
   const stubbin = join(root, '.stubbin');
