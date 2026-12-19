@@ -5,35 +5,27 @@ name: E2E (emulator)
 # cover the SDK, the CLI and a bridge compile, so bugs that come from ATAK's
 # actual behaviour were caught only when someone ran the tab by hand.
 #
-# Only for changes that can affect the tab: the example, the bridge, the SDK, or
-# the scripts and workflow that run it.
+# Runs on every PR and every push to main, so that `e2e` can be a required
+# check (#114). A workflow-level `paths:` filter would leave a PR that touches
+# none of the paths with no `e2e` check at all, and GitHub would keep it blocked
+# as "Expected — waiting". Instead the `changes` job decides, and `e2e` is
+# skipped when nothing relevant changed; a skipped job satisfies a required
+# check.
 on:
   push:
     branches: [main]
-    paths:
-      - 'example/**'
-      - 'lib/**'
-      - 'sdk/**'
-      - 'scripts/build-example.sh'
-      - 'scripts/download-sdk.sh'
-      - 'scripts/verify-checksum.sh'
-      - 'scripts/ci-checksums.sha256'
-      - 'scripts/check-ci-artifacts.sh'
-      - '.github/workflows/e2e-emulator.yml'
   pull_request:
-    # Keep in step with the push paths above.
-    paths:
-      - 'example/**'
-      - 'lib/**'
-      - 'sdk/**'
-      - 'scripts/build-example.sh'
-      - 'scripts/download-sdk.sh'
-      - 'scripts/verify-checksum.sh'
-      - 'scripts/ci-checksums.sha256'
-      - 'scripts/check-ci-artifacts.sh'
-      - '.github/workflows/e2e-emulator.yml'
+    # `edited` as well as the defaults: retargeting a PR (a stacked PR moved to
+    # main) fires only `edited`, and without a new run the e2e skipped against
+    # the old base would still satisfy the required check (#114). A title or
+    # body edit costs one extra run, which is acceptable.
+    types: [opened, synchronize, reopened, edited]
 
 # A newer push to a PR supersedes the run in progress; on main every run finishes.
+# An `edited` run shares the PR's group, so it too cancels a run in progress and
+# starts over: after a base change the old run diffed the wrong base, and after
+# a title edit the new run does the same work against the same head, so no
+# result is lost, only time.
 concurrency:
   group: e2e-emulator-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -53,7 +45,87 @@ env:
   AVD_CACHE_KEY: avd-34-google_apis-x86_64-pixel_6-c4-r4096-v1
 
 jobs:
+  # Whether anything that can affect the Test tab changed: the example, the
+  # bridge, the SDK, or the scripts and workflow that run it. This list replaced
+  # the workflow-level `paths:` filters (#114). When it cannot tell (a new
+  # branch, a force-push, a base it cannot find) it says "changed", so a needed
+  # run is never skipped.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      relevant: ${{ steps.diff.outputs.relevant }}
+    steps:
+      # Full history, so the PR's merge base and a push's `before` are both
+      # present. Nothing is run from the checkout; it is only diffed.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Diff against the PR base or the previous push
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          relevant() {
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            echo "Running e2e: $1"
+            exit 0
+          }
+          have() { git cat-file -e "$1^{commit}" 2>/dev/null; }
+          # NUL-separated (-z): without it git quotes names with non-ASCII
+          # characters, and a quoted name would match none of the paths.
+          FILES="$RUNNER_TEMP/changed-files"
+
+          case "$EVENT" in
+            pull_request)
+              [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] || relevant "no PR base or head sha"
+              have "$PR_BASE" || relevant "PR base $PR_BASE is not in the checkout"
+              have "$PR_HEAD" || relevant "PR head $PR_HEAD is not in the checkout"
+              # Three dots: what the PR changes since it left the base, as
+              # GitHub's own `paths:` filter compares a PR.
+              git diff -z --name-only --no-renames "$PR_BASE...$PR_HEAD" > "$FILES" \
+                || relevant "git diff failed"
+              ;;
+            push)
+              # All zeros: the branch is new, so there is nothing to compare.
+              [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ] || relevant "first push of the branch"
+              have "$BEFORE" || relevant "previous head $BEFORE is not in the checkout (force-push?)"
+              # A force-push replaced history; the old head says nothing about
+              # what was tested, so run.
+              git merge-base --is-ancestor "$BEFORE" "$AFTER" \
+                || relevant "previous head $BEFORE is not an ancestor (force-push)"
+              git diff -z --name-only --no-renames "$BEFORE" "$AFTER" > "$FILES" \
+                || relevant "git diff failed"
+              ;;
+            *)
+              relevant "unexpected event $EVENT"
+              ;;
+          esac
+
+          # --no-renames lists both sides of a rename, so moving a file out of
+          # these paths still counts. In `case`, * also matches /.
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              example/*|lib/*|sdk/*|\
+              scripts/build-example.sh|scripts/download-sdk.sh|\
+              scripts/verify-checksum.sh|scripts/ci-checksums.sha256|\
+              scripts/check-ci-artifacts.sh|\
+              .github/workflows/e2e-emulator.yml)
+                relevant "$f changed"
+                ;;
+            esac
+          done < "$FILES"
+
+          echo "relevant=false" >> "$GITHUB_OUTPUT"
+          echo "Skipping e2e: nothing under the Test tab's paths changed"
+
   e2e:
+    needs: changes
     runs-on: ubuntu-latest
     # About 6 min with a cached AVD and 7.5 min without one (#105).
     timeout-minutes: 30
@@ -69,9 +141,17 @@ jobs:
     #     straight after the AVD is created, before ATAK is installed, and the
     #     test run boots with -no-snapshot-save so it never writes one back;
     #   - setup-gradle saves and restores no cache (cache-disabled below).
+    #
+    # It also runs when `changes` failed or gave no answer (only an explicit
+    # 'false' skips it; !cancelled() lets it start after a failed `changes`), so
+    # a broken diff can never become a skipped, and so passing, required check
+    # (#114). The fork gate is unchanged: a fork PR is still skipped here, and
+    # e2e-deferred below says so.
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() &&
+      needs.changes.outputs.relevant != 'false' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v5
@@ -207,9 +287,16 @@ jobs:
   # Stand-in for e2e on fork PRs, so a skipped run is visible on the checks page
   # rather than reading as "nothing to check". Never fails: the Test tab runs on
   # main after merge, or on a re-push of the branch to this repo.
+  #
+  # Like e2e, it runs only when the Test tab's paths changed (or `changes` could
+  # not tell), as it did under the old `paths:` filters (#114).
   e2e-deferred:
+    needs: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: >-
+      !cancelled() &&
+      needs.changes.outputs.relevant != 'false' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name != github.repository
     steps:
