@@ -67,7 +67,8 @@ jobs:
     #   - nothing that holds the APK or main.jar goes into actions/cache, which a
     #     fork PR's run can restore from the base branch. The AVD cache is saved
     #     straight after the AVD is created, before ATAK is installed, and the
-    #     test run boots with -no-snapshot-save so it never writes one back.
+    #     test run boots with -no-snapshot-save so it never writes one back;
+    #   - setup-gradle saves and restores no cache (cache-disabled below).
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -80,7 +81,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # No Gradle cache in jobs that handle private SDK files: it keeps
+      # proprietary build inputs out of shared caches. scripts/check-gradle-cache.sh
+      # enforces this.
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
 
       # The release build, so the page comes from the APK's bundled assets and
       # no Vite dev server is needed. EXAMPLE_BENCHMARKS adds the BENCH receiver
