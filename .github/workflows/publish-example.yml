@@ -192,7 +192,12 @@ jobs:
         with:
           node-version: 22
 
+      # No Gradle cache in jobs that handle private SDK files: it keeps
+      # proprietary build inputs out of shared caches. scripts/check-gradle-cache.sh
+      # enforces this.
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
 
       - name: Build the example APK (ATAK ${{ matrix.atak-version }})
         id: build
