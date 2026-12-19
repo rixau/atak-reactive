@@ -594,3 +594,4 @@ This repository is split by component:
 - **CLI (`@atak-reactive/cli`) and TypeScript SDK (`@atak-reactive/sdk`)** — **MIT** (see [cli/LICENSE](cli/LICENSE), [sdk/LICENSE](sdk/LICENSE)). These do not link ATAK and can be reused freely.
 
 *Not affiliated with or endorsed by the TAK Product Center or the U.S. Government. "ATAK" and "TAK" are used only to describe compatibility.*
+
