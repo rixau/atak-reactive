@@ -68,6 +68,9 @@ jobs:
             exit 0
           }
           have() { git cat-file -e "$1^{commit}" 2>/dev/null; }
+          # NUL-separated (-z): without it git quotes names with non-ASCII
+          # characters, and a quoted name would match none of the paths.
+          FILES="$RUNNER_TEMP/changed-files"
 
           case "$EVENT" in
             pull_request)
@@ -76,7 +79,7 @@ jobs:
               have "$PR_HEAD" || relevant "PR head $PR_HEAD is not in the checkout"
               # Three dots: what the PR changes since it left the base, as
               # GitHub's own `paths:` filter compares a PR.
-              FILES=$(git diff --name-only --no-renames "$PR_BASE...$PR_HEAD") \
+              git diff -z --name-only --no-renames "$PR_BASE...$PR_HEAD" > "$FILES" \
                 || relevant "git diff failed"
               ;;
             push)
@@ -87,7 +90,7 @@ jobs:
               # what was tested, so run.
               git merge-base --is-ancestor "$BEFORE" "$AFTER" \
                 || relevant "previous head $BEFORE is not an ancestor (force-push)"
-              FILES=$(git diff --name-only --no-renames "$BEFORE" "$AFTER") \
+              git diff -z --name-only --no-renames "$BEFORE" "$AFTER" > "$FILES" \
                 || relevant "git diff failed"
               ;;
             *)
@@ -97,7 +100,7 @@ jobs:
 
           # --no-renames lists both sides of a rename, so moving a file out of
           # these paths still counts. In `case`, * also matches /.
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             case "$f" in
               example/*|lib/*|sdk/*|\
               scripts/build-example.sh|scripts/download-sdk.sh|\
@@ -107,7 +110,7 @@ jobs:
                 relevant "$f changed"
                 ;;
             esac
-          done <<< "$FILES"
+          done < "$FILES"
 
           echo "relevant=false" >> "$GITHUB_OUTPUT"
           echo "Skipping e2e: nothing under the Test tab's paths changed"
