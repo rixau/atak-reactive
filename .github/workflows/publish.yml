@@ -94,6 +94,27 @@ jobs:
             echo "Found bridge-$ATAK $VERSION"
           done
 
+      # GitHub refuses a tag pushed with GITHUB_TOKEN when the commit's workflow
+      # files differ from main's, and no `permissions:` entry allows it. Stop
+      # before anything is published; the release job uses a tag that exists.
+      - name: Check the release can be tagged
+        if: inputs.npm_only
+        env:
+          TAG: v${{ steps.check.outputs.version }}
+          SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          TAGGED=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          if [ -n "$TAGGED" ]; then
+            if [ "$TAGGED" != "$SHA" ]; then
+              echo "::error::$TAG is on $TAGGED, but the release commit is $SHA"
+              exit 1
+            fi
+            echo "$TAG is already on $SHA"
+          elif ! git diff --quiet "$SHA" "$GITHUB_SHA" -- .github/workflows; then
+            echo "::error::Push the tag yourself, then run this again: git tag $TAG $SHA && git push origin $TAG"
+            exit 1
+          fi
+
   # Runs after publish-aar, not alongside it. Neither registry can be
   # republished at the same version, so if the two run in parallel and the AAR
   # matrix fails, npm is already live advertising a CLI whose `init` generates
@@ -120,6 +141,9 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
+      # Provenance names the commit the workflow ran on. An npm-only run builds
+      # an older one, so the record would be wrong, and it is permanent.
+      NPM_CONFIG_PROVENANCE: ${{ !inputs.npm_only }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -209,7 +233,10 @@ jobs:
           # released commit.
           if [ -z "$(git ls-remote --tags origin "refs/tags/$VERSION")" ]; then
             git tag -f "$VERSION"
-            git push origin "refs/tags/$VERSION"
+            if ! git push origin "refs/tags/$VERSION"; then
+              echo "::error::Push the tag yourself, then re-run this job: git tag $VERSION $(git rev-parse HEAD) && git push origin $VERSION"
+              exit 1
+            fi
           fi
           if gh release view "$VERSION" > /dev/null 2>&1; then
             echo "Release already exists"
