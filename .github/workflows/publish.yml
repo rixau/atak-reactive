@@ -5,6 +5,14 @@ on:
     branches: [main]
     paths: ['version.txt']
   workflow_dispatch:
+    inputs:
+      npm_only:
+        description: >-
+          Finish a release whose AARs reached Maven Central but whose npm
+          publish failed. Publishes the commit that set version.txt, not the
+          tip of main.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -16,10 +24,32 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       changed: ${{ steps.check.outputs.changed }}
+      sha: ${{ steps.source.outputs.sha }}
     steps:
+      # Full history: an npm-only run has to find the release commit.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+
+      # The commit every later job builds and tags. An npm-only run goes back to
+      # the commit that set version.txt, which is what the AARs were built from:
+      # main may have moved on, and its newer code is not this version.
+      - name: Pick the commit to release
+        id: source
+        env:
+          NPM_ONLY: ${{ inputs.npm_only }}
+        run: |
+          SHA="$GITHUB_SHA"
+          if [ "$NPM_ONLY" = "true" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::npm_only must be run from main, not $GITHUB_REF"
+              exit 1
+            fi
+            SHA=$(git log -1 --first-parent --format=%H -- version.txt)
+            git checkout --quiet "$SHA"
+          fi
+          echo "Releasing $(git log -1 --oneline "$SHA")"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Verify version sync
         id: check
@@ -47,6 +77,23 @@ jobs:
 
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
+      # An npm-only run skips publish-aar, so check what that job would have
+      # guaranteed: npm must not announce a version whose AARs are missing.
+      # Keep the list in step with the publish-aar matrix.
+      - name: Check the AARs are on Maven Central
+        if: inputs.npm_only
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          for ATAK in 5.4.0 5.5.0 5.5.1 5.6.0; do
+            URL="https://repo1.maven.org/maven2/dev/atakreactive/bridge-$ATAK/$VERSION/bridge-$ATAK-$VERSION.aar"
+            if ! curl -fsSI --retry 3 --max-time 30 -o /dev/null "$URL"; then
+              echo "::error::bridge-$ATAK $VERSION is not on Maven Central ($URL)"
+              exit 1
+            fi
+            echo "Found bridge-$ATAK $VERSION"
+          done
+
   # Runs after publish-aar, not alongside it. Neither registry can be
   # republished at the same version, so if the two run in parallel and the AAR
   # matrix fails, npm is already live advertising a CLI whose `init` generates
@@ -54,40 +101,64 @@ jobs:
   # coordinates that were never published. Ordering means npm never announces a
   # version whose AARs are missing; the reverse (AARs without npm) is the
   # recoverable direction.
+  #
+  # An npm-only run skips publish-aar; `!cancelled()` is what lets this job run
+  # after a skipped one, so each case has to name the results it needs.
+  #
+  # There is no npm token. Each package on npmjs.com trusts this repository and
+  # this workflow's filename (Settings -> Trusted publishing), and npm exchanges
+  # the job's OIDC token for a short-lived one. Renaming this file breaks that.
   publish-npm:
     needs: [check-version, publish-aar]
-    if: needs.check-version.outputs.changed == 'true'
+    if: >-
+      !cancelled() && needs.check-version.result == 'success' &&
+      (inputs.npm_only ||
+      (needs.check-version.outputs.changed == 'true' && needs.publish-aar.result == 'success'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check-version.outputs.sha }}
 
+      # Trusted publishing needs npm 11.5.1 or later. Node 22 ships npm 10.
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - name: Build and publish SDK
         working-directory: sdk
         run: |
+          # Already there when an earlier run got this far and then failed.
+          if [ -n "$(npm view "@atak-reactive/sdk@$VERSION" version 2>/dev/null)" ]; then
+            echo "@atak-reactive/sdk@$VERSION is already on npm"
+            exit 0
+          fi
           npm install
           npm run test
           npm run build
           npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Build and publish CLI
         working-directory: cli
         run: |
+          if [ -n "$(npm view "@atak-reactive/cli@$VERSION" version 2>/dev/null)" ]; then
+            echo "@atak-reactive/cli@$VERSION is already on npm"
+            exit 0
+          fi
           npm install
           npm run build
           npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-aar:
     needs: check-version
-    if: needs.check-version.outputs.changed == 'true'
+    if: needs.check-version.outputs.changed == 'true' && !inputs.npm_only
     strategy:
       matrix:
         atak-version: ['5.4.0', '5.5.0', '5.5.1', '5.6.0']
@@ -120,22 +191,34 @@ jobs:
 
   release:
     needs: [check-version, publish-npm, publish-aar]
-    if: needs.check-version.outputs.changed == 'true'
+    # publish-npm only succeeds once the AARs are known to be out.
+    if: ${{ !cancelled() && needs.publish-npm.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check-version.outputs.sha }}
 
       - name: Create git tag and release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="v${{ needs.check-version.outputs.version }}"
-          git tag "$VERSION" || true
-          git push origin "$VERSION" || true
-          gh release create "$VERSION" \
-            --title "$VERSION" \
-            --generate-notes \
-            || echo "Release already exists"
+          # A failed push has to stop the job: without the tag, `gh release
+          # create` would make one at the tip of main, which may not be the
+          # released commit.
+          if [ -z "$(git ls-remote --tags origin "refs/tags/$VERSION")" ]; then
+            git tag -f "$VERSION"
+            git push origin "refs/tags/$VERSION"
+          fi
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "Release already exists"
+          else
+            gh release create "$VERSION" \
+              --verify-tag \
+              --title "$VERSION" \
+              --generate-notes
+          fi
 
   # The example plugin is not published here. It carries its own version in
   # example/version.txt and ships on its own cadence — see publish-example.yml.
