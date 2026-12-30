@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, readdirSync, existsSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { hasLib, javaSources, libSrc, sdkSrc, stripJavaComments } from './javaSources';
 
 /**
  * Every event the SDK declares must actually be emitted by the Java bridge.
@@ -12,28 +12,10 @@ import { fileURLToPath } from 'url';
  * arrival and no test noticed, because every event test pushes through the JS bus
  * directly and so never exercises the producer side at all.
  *
- * This is the only check in the suite that looks at both ends.
+ * This looks at both ends. bridgeContract.test.ts does the same for the bridge's methods.
  */
 
-const here = dirname(fileURLToPath(import.meta.url));
-const libSrc = join(here, '..', '..', '..', 'lib', 'src');
-const eventsFile = join(here, '..', 'types', 'events.ts');
-
-function javaSources(dir: string): string[] {
-  return readdirSync(dir, { recursive: true })
-    .map(String)
-    .filter((f) => f.endsWith('.java'))
-    .map((f) => join(dir, f));
-}
-
-/**
- * Comments and log strings must not count as emitters: a deleted listener whose
- * explanatory comment still says emit("navVisible") would otherwise keep this
- * test green — the exact regression class it exists to catch.
- */
-function stripJavaComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-}
+const eventsFile = join(sdkSrc, 'types', 'events.ts');
 
 /** Names in AtakEventMap, read from the type declaration itself. */
 function declaredEvents(): string[] {
@@ -53,14 +35,11 @@ function emittedEvents(): Set<string> {
   return names;
 }
 
-// The SDK publishes standalone; lib/ only exists in the monorepo checkout.
-const runnable = existsSync(libSrc);
-
 // Computed once — both assertions read the same walk of lib/ and parse of events.ts.
-const emitted = runnable ? emittedEvents() : new Set<string>();
-const declared = runnable ? declaredEvents() : [];
+const emitted = hasLib ? emittedEvents() : new Set<string>();
+const declared = hasLib ? declaredEvents() : [];
 
-describe.skipIf(!runnable)('AtakEventMap ↔ Java emitters', () => {
+describe.skipIf(!hasLib)('AtakEventMap ↔ Java emitters', () => {
   it('every declared event is emitted somewhere in lib/', () => {
     expect(declared.length).toBeGreaterThan(0);
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createServer } from 'net';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'fs';
 import { join } from 'path';
 import { makeFixture, runCli, testPort, BUILT_CLI_VERSION, type Fixture } from './__testkit.js';
 
@@ -19,6 +19,22 @@ async function withPortHeld<T>(port: number, fn: () => T | Promise<T>): Promise<
     await new Promise<void>((res) => server.close(() => res()));
   }
 }
+
+/** The web/vite.config.ts that CLI 0.1.x scaffolded. */
+const LEGACY_VITE_CONFIG = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  base: './',
+  build: { outDir: 'dist-assets/web', target: 'chrome80' },
+  server: {
+    host: true,
+    port: 5173,
+    watch: { usePolling: true, interval: 500 },
+  },
+});
+`;
 
 const gradleCalls = (fx: Fixture) => fx.calls().filter((c) => c.startsWith('gradlew'));
 const adbCalls = (fx: Fixture) => fx.calls().filter((c) => c.startsWith('adb'));
@@ -249,13 +265,13 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
 
     // simulate a project scaffolded before strictPort existed
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
     runCli(fx, ['init']);
 
     const updated = readFileSync(cfg, 'utf-8');
     expect(updated).toContain('strictPort');
     expect(existsSync(`${cfg}.bak`)).toBe(true);
-    expect(readFileSync(`${cfg}.bak`, 'utf-8')).toContain('port: 5173');
+    expect(readFileSync(`${cfg}.bak`, 'utf-8')).toBe(LEGACY_VITE_CONFIG);
   });
 
   it('leaves an already-current vite.config.ts alone', () => {
@@ -263,9 +279,124 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
     runCli(fx, ['init']);
     const cfg = join(fx.root, 'web', 'vite.config.ts');
     const before = readFileSync(cfg, 'utf-8');
-    runCli(fx, ['init']);
+    const r = runCli(fx, ['init']);
     expect(readFileSync(cfg, 'utf-8')).toBe(before);
     expect(existsSync(`${cfg}.bak`)).toBe(false);
+    expect(r.out).not.toContain('init left it alone');
+  });
+
+  it('prints no kept-files warning for a clean scaffold', () => {
+    const fx = makeFixture({ withWeb: false });
+    expect(runCli(fx, ['init']).out).not.toContain('init kept files');
+  });
+
+  it('recognises the old template despite CRLF endings and trailing whitespace', () => {
+    const fx = makeFixture();
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, LEGACY_VITE_CONFIG.replace(/\n/g, '  \r\n') + '\r\n');
+    runCli(fx, ['init']);
+    expect(readFileSync(cfg, 'utf-8')).toContain('strictPort');
+  });
+
+  it('keeps an existing vite.config.ts.bak when it upgrades the template', () => {
+    const fx = makeFixture();
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
+    writeFileSync(`${cfg}.bak`, '// mine\n');
+    const r = runCli(fx, ['init']);
+    expect(readFileSync(cfg, 'utf-8')).toContain('strictPort');
+    expect(readFileSync(`${cfg}.bak`, 'utf-8')).toBe('// mine\n');
+    expect(r.out).toContain('kept the existing web/vite.config.ts.bak');
+  });
+
+  it.each(['init', 'init --dry-run'])('leaves a customised vite.config.ts alone and says what to add (%s)', (cmd) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    const custom = LEGACY_VITE_CONFIG.replace("base: './',", "base: './',\n  resolve: { alias: { '@': '/src' } },");
+    writeFileSync(cfg, custom);
+    const r = runCli(fx, cmd.split(' '));
+    expect(readFileSync(cfg, 'utf-8')).toBe(custom);
+    expect(existsSync(`${cfg}.bak`)).toBe(false);
+    expect(r.out).toContain('init left it alone');
+    expect(r.out).toContain('server: { port, strictPort: true }');
+    expect(r.out).toContain('devServerPort\\s*=');
+    expect(r.out).not.toContain('Update web/vite.config.ts');
+  });
+
+  it.each([
+    ['a hardcoded port', 'port: 5173, strictPort: true', ''],
+    ['strictPort: false', 'port, strictPort: false', 'devServerPort'],
+    ['a commented-out strictPort', 'port,\n    // strictPort: true,\n', 'devServerPort'],
+  ])('prints the guidance for a config with %s', (_name, server, key) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, `const port = read('${key}');\nexport default { server: { ${server} } };\n`);
+    expect(runCli(fx, ['init']).out).toContain('init left it alone');
+  });
+
+  it.each(['js', 'mjs', 'cjs', 'mts', 'cts'])('checks an existing vite.config.%s on a re-run', (ext) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', `vite.config.${ext}`);
+    writeFileSync(cfg, 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(r.out).toContain(`web/vite.config.${ext} has been customised, so init left it alone`);
+    expect(readFileSync(cfg, 'utf-8')).toBe('export default {};\n');
+  });
+
+  it('checks the config Vite loads when an old vite.config.ts sits beside a vite.config.js', () => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const ts = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(ts, LEGACY_VITE_CONFIG);
+    writeFileSync(join(fx.root, 'web', 'vite.config.js'), 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(r.out).toContain('web/vite.config.js has been customised, so init left it alone');
+    expect(readFileSync(ts, 'utf-8')).toBe(LEGACY_VITE_CONFIG);
+    expect(existsSync(`${ts}.bak`)).toBe(false);
+  });
+
+  it.each(['js', 'mjs', 'cjs', 'mts', 'cts'])('does not scaffold vite.config.ts next to a vite.config.%s', (ext) => {
+    const fx = makeFixture({ withWeb: false });
+    mkdirSync(join(fx.root, 'web'));
+    writeFileSync(join(fx.root, 'web', `vite.config.${ext}`), 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(existsSync(join(fx.root, 'web', 'vite.config.ts'))).toBe(false);
+    expect(existsSync(join(fx.root, 'web', 'index.html'))).toBe(true);
+    expect(r.out).toContain(`web/vite.config.${ext}: base: './'`);
+  });
+
+  it('says nothing about a customised config that already has both settings', () => {
+    const fx = makeFixture({ withWeb: false });
+    runCli(fx, ['init']);
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    const custom = readFileSync(cfg, 'utf-8').replace("base: './',", "base: './',\n    define: { X: 1 },");
+    writeFileSync(cfg, custom);
+    const r = runCli(fx, ['init']);
+    expect(readFileSync(cfg, 'utf-8')).toBe(custom);
+    expect(r.out).not.toContain('init left it alone');
+  });
+
+  it('keeps files already in a web/ folder that has no package.json', () => {
+    const fx = makeFixture({ withWeb: false });
+    const mine = ['vite.config.ts', 'index.html', 'src/App.tsx'];
+    mkdirSync(join(fx.root, 'web', 'src'), { recursive: true });
+    for (const f of mine) writeFileSync(join(fx.root, 'web', f), '// mine\n');
+
+    const dry = runCli(fx, ['init', '--dry-run']);
+    const real = runCli(fx, ['init']);
+
+    // The build passes without these and the panel is blank, so both runs must say so.
+    for (const out of [dry.out, real.out]) {
+      expect(out).toContain("web/vite.config.ts: base: './' and build.outDir: 'dist-assets/web'");
+      expect(out).toContain('web/index.html: <div id="root"></div> and <script type="module" src="/src/main.tsx">');
+      expect(out).toContain('web/src/App.tsx: a named export');
+      expect(out).not.toContain('web/src/main.tsx: ');
+    }
+    for (const f of mine) {
+      expect(dry.out).toContain(`web/${f} already exists, will be kept`);
+      expect(readFileSync(join(fx.root, 'web', f), 'utf-8')).toBe('// mine\n');
+    }
+    expect(existsSync(join(fx.root, 'web', 'src', 'main.tsx'))).toBe(true);
+    expect(existsSync(join(fx.root, 'web', 'package.json'))).toBe(true);
   });
 
   it('is idempotent — re-running does not duplicate the resValues', () => {
@@ -275,6 +406,108 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
     const gradle = readFileSync(join(fx.root, 'app', 'build.gradle'), 'utf-8');
     expect(gradle.split('atak_reactive_dev_port').length - 1).toBe(1);
     expect(gradle.split('atak_reactive_dev_host').length - 1).toBe(1);
+  });
+});
+
+describe.skipIf(isWin)("init — Vite's types for main.tsx (#132)", () => {
+  const templateSrc = new URL('./templates/web/src/', import.meta.url);
+  const MAIN = readFileSync(new URL('main.tsx', templateSrc), 'utf-8');
+  const VITE_ENV = '/// <reference types="vite/client" />\n';
+
+  /** A project scaffolded before init shipped vite-env.d.ts, plus any extra web/ files. */
+  function existingProject(files: Record<string, string> = {}) {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const web = join(fx.root, 'web');
+    for (const [name, text] of Object.entries({ 'src/main.tsx': MAIN, ...files })) {
+      mkdirSync(join(web, name, '..'), { recursive: true });
+      writeFileSync(join(web, name), text);
+    }
+    return { fx, viteEnv: join(web, 'src', 'vite-env.d.ts') };
+  }
+
+  it('scaffolds vite-env.d.ts in a new project', () => {
+    const fx = makeFixture({ withWeb: false });
+    runCli(fx, ['init']);
+    expect(readFileSync(join(fx.root, 'web', 'src', 'vite-env.d.ts'), 'utf-8')).toBe(VITE_ENV);
+  });
+
+  it('adds it to an existing project once', () => {
+    // node_modules always mentions vite/client; it must not count as the project loading it.
+    const { fx, viteEnv } = existingProject({ 'node_modules/vite/types.d.ts': VITE_ENV });
+    expect(runCli(fx, ['init']).out).toContain('Added web/src/vite-env.d.ts');
+    expect(readFileSync(viteEnv, 'utf-8')).toBe(VITE_ENV);
+    expect(runCli(fx, ['init']).out).not.toContain('vite-env.d.ts');
+  });
+
+  it('reports it under --dry-run without writing', () => {
+    const { fx, viteEnv } = existingProject();
+    expect(runCli(fx, ['init', '--dry-run']).out).toContain('+ Add web/src/vite-env.d.ts');
+    expect(existsSync(viteEnv)).toBe(false);
+  });
+
+  it.each([
+    ['another .d.ts references vite/client', { 'src/types/env.d.ts': VITE_ENV }],
+    ['tsconfig.app.json lists vite/client', { 'tsconfig.app.json': '{"compilerOptions":{"types":["vite/client"]}}' }],
+    ['a .d.ts declares ImportMeta', { 'src/env.d.ts': 'interface ImportMeta { env: { DEV: boolean } }\n' }],
+    ['main.tsx does not use import.meta.env', { 'src/main.tsx': 'export {};\n' }],
+  ])('adds nothing when %s', (_name, files) => {
+    const { fx, viteEnv } = existingProject(files);
+    expect(runCli(fx, ['init']).out).not.toContain('vite-env.d.ts');
+    expect(existsSync(viteEnv)).toBe(false);
+  });
+
+  it.each([
+    ['a .d.ts outside src', { 'types/env.d.ts': VITE_ENV }],
+    ['tsconfig.node.json', { 'tsconfig.node.json': '{"compilerOptions":{"types":["vite/client"]},"include":["vite.config.ts"]}' }],
+    ['a comment', { 'src/a.ts': '// see vite/client\nexport {};\n', 'tsconfig.json': '{\n  // "types": ["vite/client"]\n}' }],
+    ['an ImportMeta without env', { 'src/env.d.ts': 'interface ImportMeta { custom: string }\n' }],
+  ])('still adds it when vite/client is only in %s', (_name, files) => {
+    const { fx, viteEnv } = existingProject(files);
+    runCli(fx, ['init']);
+    expect(existsSync(viteEnv)).toBe(true);
+  });
+
+  it('skips links it cannot read', () => {
+    const { fx, viteEnv } = existingProject();
+    const src = join(fx.root, 'web', 'src');
+    symlinkSync('user@host.123', join(src, '.#main.tsx')); // an Emacs lock
+    mkdirSync(join(fx.root, 'shared'));
+    symlinkSync(join(fx.root, 'shared'), join(src, 'api.ts'));
+    const r = runCli(fx, ['init']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('Already on');
+    expect(existsSync(viteEnv)).toBe(true);
+  });
+
+  it.each(['re-run', 'scaffold'])('does not write through a dangling vite-env.d.ts (%s)', (path) => {
+    const { fx, viteEnv } = existingProject();
+    if (path === 'scaffold') {
+      rmSync(join(fx.root, 'web', 'package.json'));
+      writeFileSync(join(fx.root, 'app', 'build.gradle'), 'android {\n}\n');
+    }
+    const target = join(fx.root, 'elsewhere.d.ts');
+    symlinkSync(target, viteEnv);
+    const r = runCli(fx, ['init']);
+    expect(r.status, r.out).toBe(0);
+    expect(existsSync(target)).toBe(false);
+    expect(lstatSync(viteEnv).isSymbolicLink()).toBe(true);
+    expect(r.out).toContain('/// <reference types="vite/client" />');
+  });
+
+  it('says what a kept vite-env.d.ts needs when scaffolding around it', () => {
+    const fx = makeFixture({ withWeb: false });
+    mkdirSync(join(fx.root, 'web', 'src'), { recursive: true });
+    writeFileSync(join(fx.root, 'web', 'src', 'vite-env.d.ts'), '// mine\n');
+    for (const args of [['init', '--dry-run'], ['init']]) {
+      expect(runCli(fx, args).out).toContain('web/src/vite-env.d.ts: /// <reference types="vite/client" />');
+    }
+  });
+
+  it('leaves an existing vite-env.d.ts alone and says what to add', () => {
+    const { fx, viteEnv } = existingProject({ 'src/vite-env.d.ts': '// mine\n' });
+    const r = runCli(fx, ['init']);
+    expect(readFileSync(viteEnv, 'utf-8')).toBe('// mine\n');
+    expect(r.out).toContain('/// <reference types="vite/client" />');
   });
 });
 
@@ -317,7 +550,7 @@ describe.skipIf(isWin)('init — existing AAR install (the upgrade path)', () =>
   it('still refreshes a stale vite.config.ts on that path', () => {
     const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
     runCli(fx, ['init']);
     expect(readFileSync(cfg, 'utf-8')).toContain('strictPort');
     expect(existsSync(`${cfg}.bak`)).toBe(true);
@@ -486,7 +719,7 @@ describe.skipIf(isWin)('init --dry-run — reports without writing', () => {
   it('does not refresh a stale vite.config.ts or leave a .bak', () => {
     const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
 
     const r = runCli(fx, ['init', '--dry-run']);
 
@@ -504,7 +737,7 @@ describe.skipIf(isWin)('init --dry-run — reports without writing', () => {
       recursive: true,
     });
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
     const gradlePath = join(fx.root, 'app', 'build.gradle');
     const before = readFileSync(gradlePath, 'utf-8');
 

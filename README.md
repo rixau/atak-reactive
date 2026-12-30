@@ -78,6 +78,8 @@ devServerPort=5174
 
 `dev` and `serve` both read it, and use it for the Gradle build, the `adb reverse` tunnel, and Vite. Pass `--port <n>` to override for a single run. Changing the port requires `dev`, since it rebuilds the APK.
 
+Running `vite` directly uses the same port only if your Vite config has `strictPort` and `devServerPort` support. Running `init` again upgrades an older `web/vite.config.ts` template you haven't edited, saving it as `vite.config.ts.bak` unless that file already exists. It never replaces a config you've edited; if either setting is missing, it prints what to add.
+
 If the port is busy, the CLI stops before building and tells you — it will not silently move to another port or disturb another plugin's session.
 
 **4. Wireless debugging (no USB)**
@@ -188,15 +190,15 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `getPreference(key)` | Read an ATAK preference. |
 | `setPreference(key, value)` | Write an ATAK preference. |
 | `removePreference(key)` | Remove an ATAK preference. |
-| `setDropdownSize(width, height)` | Resize the dropdown panel. Width/height: `'third'`, `'half'`, or `'full'`. |
-| `getDropdownSize()` | Current dropdown dimensions as `{ width, height }` fractions. |
+| `setDropdownSize(width, height)` | Resize the dropdown panel. Width/height: `'third'`, `'half'`, or `'full'`. No-op in a `ReactiveWebView`. |
+| `getDropdownSize()` | Current dropdown dimensions as `{ width, height }` fractions. Always 0.5 x 1.0 in a `ReactiveWebView`. |
 | `setNavVisible(visible)` | Show or hide ATAK's nav buttons. |
 | `getNavVisible()` | Whether ATAK's nav buttons are visible. |
 | `closeDropdown()` | Close the dropdown panel. No-op in a `ReactiveWebView`. |
-| `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. |
-| `setItemMetaDouble(uid, key, value)` | Write double metadata. |
-| `setItemMetaBool(uid, key, value)` | Write boolean metadata. |
-| `getItemMeta(uid, key)` | Read metadata from any map item. |
+| `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. Queued: see [Writes are queued](#writes-are-queued). |
+| `setItemMetaDouble(uid, key, value)` | Write double metadata. Queued. |
+| `setItemMetaBool(uid, key, value)` | Write boolean metadata. Queued. |
+| `getItemMeta(uid, key)` | Read string metadata from any map item. The Java side throws for a value stored as a double or boolean ([#130](https://github.com/rixau/atak-reactive/issues/130)). |
 | `sendCot(event, dispatch)` | Send a CoT message. Dispatch: `'external'`, `'internal'`, or `'both'`. |
 | `sendCotToContacts(event, uids)` | Unicast CoT to specific contacts. |
 | `sendBroadcast(action, extras?)` | Send an ATAK internal broadcast. |
@@ -239,6 +241,51 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `removeGeofence(shapeUid)` | Remove a geofence from a shape. |
 | `dismissGeofenceAlert(fenceUid, itemUid)` | Dismiss a geofence alert. |
 | `on(event, fn)` / `off(event, fn)` | Low-level event subscribe/unsubscribe. |
+
+### Writes are queued
+
+Functions that change the map or ATAK's UI hand the work to ATAK's UI thread and return
+before it is done. A returned `true` means **accepted**: the item was found and the change
+was queued. It does not mean the change was applied. Reads don't wait for the queue, so
+reading straight after a write can return the old value:
+
+```ts
+setItemMeta(uid, 'status', 'complete'); // true: accepted
+getItemMeta(uid, 'status');             // may still be the old value
+```
+
+This is expected, not a bug in your plugin; [#13](https://github.com/rixau/atak-reactive/issues/13) tracks changing it. To see the applied
+value, read it again when the map item stream reports a change:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { getItemMeta, useMapItems } from '@atak-reactive/sdk';
+
+function ItemStatus({ uid }: { uid: string }) {
+  const items = useMapItems(); // a new array after every map item change
+  const [status, setStatus] = useState<string | null>(null);
+  useEffect(() => setStatus(getItemMeta(uid, 'status')), [items, uid]);
+  return <span>{status}</span>;
+}
+```
+
+Use `useMapItems()` for this, not `useMapItem(uid)`, which doesn't re-render when only
+metadata changed. An update can come from some other change, so check the value rather
+than assuming the first update is yours.
+
+| After | Read straight away | Applied value |
+|-------|--------------------|---------------|
+| Marker, shape and route changes | Can be the old state | `useMapItems()` |
+| `setNavVisible()` | `getNavVisible()` can be the old value | `useNavVisible()` |
+| `setDropdownSize()` | `getDropdownSize()` is the requested size (not in a `ReactiveWebView`, where the call does nothing) | `useDropdownSize()` |
+| `startNavigation()`, `stopNavigation()` | `getNavigationState()` can be the old state | `useNavigationState()` |
+| `panTo()` | `getMapCenter()` can be the old center | No event reports it |
+| `setPreference()`, `removePreference()` | `getPreference()` is the new value: these are not queued | |
+
+A new item is not on the map until its own add has run. `updateMarker()`, `updateShape()`,
+`updateRoute()` and the matching removes work straight after the add, but calls that look
+the item up on the map can fail until `useMapItems()` includes it: `setItemMeta()` returns
+`false`, and `createGeofence()` does nothing without reporting it.
 
 ### Reacting to radial menu buttons
 
@@ -595,6 +642,9 @@ One Java relay per domain, one JS store, N hooks. Debouncing on the Java side, f
 ```bash
 # Unit tests (headless, no emulator needed)
 cd sdk && npm test          # 153 tests via vitest
+
+# Scaffold a new project from this checkout and build it (after npm ci in cli/ and sdk/)
+./scripts/check-scaffold-build.sh
 
 # Integration smoke test (emulator)
 # Open plugin in ATAK → tap Test tab

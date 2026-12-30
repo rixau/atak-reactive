@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
 import { join, basename } from 'path';
 import {
   CLI_VERSION,
@@ -39,6 +39,161 @@ const WEB_BUILD_SWITCH = 'atakReactive.buildWeb';
  */
 const LEGACY_WEB_BUILD_TASK =
   /(?:\/\/ atak-reactive: build web assets before assembling APK\s*\n)?task buildWebAssets\(type: Exec\) \{\s*\n\s*workingDir "\$\{rootDir\}\/web"\s*\n\s*commandLine 'npm', 'run', 'build'\s*\n\}\s*\npreBuild\.dependsOn buildWebAssets[ \t]*\n?/;
+
+/**
+ * The web/vite.config.ts init wrote before it had strictPort and devServerPort
+ * support. CLI 0.1.x all shipped this one; every release since ships the current
+ * template. Only an unedited copy is replaced, so a config someone changed is
+ * never lost.
+ */
+const LEGACY_VITE_CONFIG = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  base: './',
+  build: { outDir: 'dist-assets/web', target: 'chrome80' },
+  server: {
+    host: true,
+    port: 5173,
+    watch: { usePolling: true, interval: 500 },
+  },
+});
+`;
+
+/** Config names in the order Vite looks for them; it loads the first one that exists. */
+const VITE_CONFIG_NAMES = ['js', 'mjs', 'ts', 'cjs', 'mts', 'cts'].map((ext) => `vite.config.${ext}`);
+
+/** The config Vite would load from web/, or undefined when there is none. */
+function findViteConfig(webDir: string): string | undefined {
+  return VITE_CONFIG_NAMES.find((name) => existsSync(join(webDir, name)));
+}
+
+/** Whether a config mentions both settings, ignoring commented-out lines and `strictPort: false`. */
+function hasDevPortSupport(config: string): boolean {
+  const code = config.replace(/^\s*(?:\/\/|\/?\*).*$/gm, '');
+  return /\bstrictPort\b(?!['"]?\s*:\s*false)/.test(code) && code.includes('devServerPort');
+}
+
+/** Printed when a customised Vite config lacks the dev server port support. */
+function viteConfigGuidance(name: string): string[] {
+  return [
+    `Warning: web/${name} has been customised, so init left it alone.`,
+    '  It is missing strictPort or devServerPort support. The debug APK only looks for the',
+    '  dev server on devServerPort (local.properties, default 5173). Without these settings,',
+    '  running vite directly can start on another port, and the panel will not find it.',
+    `  Add this to web/${name}:`,
+    '',
+    "    import { loadEnv } from 'vite';",
+    "    import { existsSync, readFileSync } from 'fs';",
+    '',
+    "    const env = loadEnv('development', process.cwd(), '');",
+    "    const props = existsSync('../local.properties') ? readFileSync('../local.properties', 'utf-8') : '';",
+    '    const port =',
+    '      Number(env.ATAK_DEV_PORT) ||',
+    '      Number(/^\\s*devServerPort\\s*=\\s*(\\d+)/m.exec(props)?.[1]) ||',
+    '      5173;',
+    '',
+    '  and set these in its server block, replacing any existing port:',
+    '',
+    '    server: { port, strictPort: true }',
+    '',
+  ];
+}
+
+/** Files init scaffolds into web/ as is. */
+const WEB_TEMPLATE_FILES = [
+  'tsconfig.json',
+  'vite.config.ts',
+  'index.html',
+  'src/main.tsx',
+  'src/App.tsx',
+  'src/vite-env.d.ts',
+];
+
+/** What the rest of the scaffold relies on in each file, for when the developer's own is kept. */
+const WEB_FILE_NEEDS: Record<string, string> = {
+  'vite.config.ts': "base: './' and build.outDir: 'dist-assets/web'",
+  'index.html': '<div id="root"></div> and <script type="module" src="/src/main.tsx"></script>',
+  'src/main.tsx': 'code that renders App into #root',
+  'src/App.tsx': 'a named export: export function App()',
+  'src/vite-env.d.ts': '/// <reference types="vite/client" />',
+};
+
+/** Whether anything is at path. Unlike existsSync, true for a dangling link, which a copy would write through. */
+function isTaken(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** Existing web/ files a scaffold keeps, as template name -> the developer's file name. */
+function findKeptWebFiles(webDir: string): Map<string, string> {
+  const kept = new Map<string, string>();
+  for (const file of WEB_TEMPLATE_FILES) {
+    const existing = (file === 'vite.config.ts' && findViteConfig(webDir)) || file;
+    if (isTaken(join(webDir, existing))) kept.set(file, existing);
+  }
+  return kept;
+}
+
+/** Without most of these the build passes and the panel is blank, so say so up front. */
+function keptWebFilesWarning(kept: Map<string, string>): string[] {
+  const needs = [...kept].filter(([file]) => WEB_FILE_NEEDS[file]);
+  if (!needs.length) return [];
+  return [
+    'Warning: init kept files that were already in web/. Check that they have what the',
+    '  scaffold needs, or the build can fail, or pass and leave the panel blank:',
+    ...needs.map(([file, existing]) => `    web/${existing}: ${WEB_FILE_NEEDS[file]}`),
+  ];
+}
+
+/** The line in the scaffolded src/main.tsx that needs Vite's types to compile. */
+const MAIN_USES_VITE_ENV = 'const isDev = import.meta.env.DEV;';
+
+/** A file's text, or '' if it can't be read (a dangling link, a link to a directory, no permission). */
+function readTextIfReadable(path: string): string {
+  try {
+    return readFileSync(path, 'utf-8');
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a TypeScript file under dir references vite/client or declares import.meta.env itself. */
+function sourceHasViteTypes(dir: string): boolean {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  return entries.some((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceHasViteTypes(path);
+    if (!/\.[cm]?tsx?$/.test(entry.name)) return false;
+    return /^\s*(?:\/\/\/\s*<reference\s+types=["']vite\/client["']|(?:declare\s+)?interface\s+ImportMeta\s*\{[^}]*\benv\b)/m
+      .test(readTextIfReadable(path));
+  });
+}
+
+/**
+ * Whether web/src already gets Vite's types. Deliberately narrow: a second
+ * reference is harmless, while a wrong yes leaves the build broken.
+ */
+function hasViteTypes(webDir: string): boolean {
+  return (
+    sourceHasViteTypes(join(webDir, 'src')) ||
+    ['tsconfig.json', 'tsconfig.app.json'].some((name) =>
+      /"types"\s*:\s*\[[^\]]*"vite\/client"/.test(
+        readTextIfReadable(join(webDir, name)).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ''),
+      ),
+    )
+  );
+}
+
+/** Ignore line endings and trailing whitespace, which editors and git change on their own. */
+function normalizeText(text: string): string {
+  return text.replace(/[ \t\r]+$/gm, '').trimEnd();
+}
 
 /**
  * Builds web/ before every APK, unless gradle.properties sets
@@ -338,25 +493,52 @@ function applyAlwaysOnPatches(
     log('Added Gradle task to build web assets before the APK');
   }
 
-  const webDir = join(root, 'web');
-  if (existsSync(join(webDir, 'package.json'))) {
-    // An older vite.config.ts has `port: 5173` and no strictPort, so Vite walks to
-    // the next free port while the APK still probes the configured one. Keep a
-    // backup, since the developer may have edited it.
-    const viteConfig = join(webDir, 'vite.config.ts');
-    const templateConfig = join(__dirname, 'templates', 'web', 'vite.config.ts');
-    if (existsSync(viteConfig) && existsSync(templateConfig)) {
-      const current = readFileSync(viteConfig, 'utf-8');
-      if (!current.includes('strictPort')) {
-        if (opts.dryRun) {
-          pending.push('Update web/vite.config.ts (adds strictPort + devServerPort support)');
-        } else {
-          writeFileSync(`${viteConfig}.bak`, current);
-          cpSync(templateConfig, viteConfig);
-          log('Updated web/vite.config.ts for strictPort + devServerPort');
-          log('  previous version saved as web/vite.config.ts.bak');
-        }
+  // 9. Vite config. The old template has `port: 5173` and no strictPort, so
+  // Vite walks to the next free port while the APK still probes the configured one.
+  const viteConfigName = findViteConfig(join(root, 'web'));
+  if (viteConfigName) {
+    const viteConfig = join(root, 'web', viteConfigName);
+    const current = readFileSync(viteConfig, 'utf-8');
+    if (viteConfigName === 'vite.config.ts' && normalizeText(current) === normalizeText(LEGACY_VITE_CONFIG)) {
+      if (opts.dryRun) {
+        pending.push('Update web/vite.config.ts (adds strictPort + devServerPort support)');
+      } else {
+        const backup = `${viteConfig}.bak`;
+        const keepBackup = existsSync(backup);
+        if (!keepBackup) writeFileSync(backup, current);
+        cpSync(join(__dirname, 'templates', 'web', 'vite.config.ts'), viteConfig);
+        log('Updated web/vite.config.ts for strictPort + devServerPort');
+        log(
+          keepBackup
+            ? '  kept the existing web/vite.config.ts.bak (the replaced file was an unedited template)'
+            : '  previous version saved as web/vite.config.ts.bak',
+        );
       }
+    } else if (!hasDevPortSupport(current)) {
+      viteConfigGuidance(viteConfigName).forEach((line) => log(line));
+    }
+  }
+
+  // 9a. Vite's types. init used to scaffold a main.tsx that needs them without the
+  // file that loads them, so `npm run build` failed (#132). A web/ without a
+  // package.json gets the file from the scaffold instead.
+  const webDir = join(root, 'web');
+  const mainTsx = join(webDir, 'src', 'main.tsx');
+  if (
+    existsSync(join(webDir, 'package.json')) &&
+    readTextIfReadable(mainTsx).includes(MAIN_USES_VITE_ENV) &&
+    !hasViteTypes(webDir)
+  ) {
+    const viteEnv = join(webDir, 'src', 'vite-env.d.ts');
+    if (isTaken(viteEnv)) {
+      log("Warning: src/main.tsx uses import.meta.env, but nothing in web/ loads Vite's types,");
+      log('  so `npm run build` fails. web/src/vite-env.d.ts exists, so init left it alone. It needs:');
+      log('    /// <reference types="vite/client" />');
+    } else if (opts.dryRun) {
+      pending.push("Add web/src/vite-env.d.ts (Vite's types, which src/main.tsx needs to build)");
+    } else {
+      cpSync(join(__dirname, 'templates', 'web', 'src', 'vite-env.d.ts'), viteEnv);
+      log("Added web/src/vite-env.d.ts (Vite's types, which src/main.tsx needs to build)");
     }
   }
 
@@ -566,6 +748,9 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
       log('  ✓ web/ folder already exists');
     } else {
       log('  + Create web/ folder with React + Vite + TypeScript');
+      const kept = findKeptWebFiles(webDir);
+      for (const existing of kept.values()) log(`  ✓ web/${existing} already exists, will be kept`);
+      keptWebFilesWarning(kept).forEach((line) => log(`  ${line}`));
       log('  + Run npm install in web/');
     }
 
@@ -710,6 +895,7 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
 
   // 9. Scaffold web/ folder
   const webDir = join(root, 'web');
+  let keptWarning: string[] = [];
   if (existsSync(join(webDir, 'package.json'))) {
     log('web/ folder already exists, skipping scaffold');
   } else {
@@ -718,11 +904,16 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
 
     mkdirSync(join(webDir, 'src'), { recursive: true });
 
-    for (const file of ['tsconfig.json', 'vite.config.ts', 'index.html']) {
-      cpSync(join(webTemplates, file), join(webDir, file));
+    // web/ can exist without a package.json; whatever is in it belongs to the developer.
+    const kept = findKeptWebFiles(webDir);
+    keptWarning = keptWebFilesWarning(kept);
+    for (const file of WEB_TEMPLATE_FILES) {
+      if (kept.has(file)) {
+        log(`web/${kept.get(file)} already exists, kept`);
+      } else {
+        cpSync(join(webTemplates, file), join(webDir, file));
+      }
     }
-    cpSync(join(webTemplates, 'src', 'main.tsx'), join(webDir, 'src', 'main.tsx'));
-    cpSync(join(webTemplates, 'src', 'App.tsx'), join(webDir, 'src', 'App.tsx'));
 
     const projectName = basename(root);
     const pkgTemplate = readFileSync(join(webTemplates, 'package.json.tmpl'), 'utf-8');
@@ -858,6 +1049,10 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
   if (templateWarning.length) {
     log('');
     for (const line of templateWarning) log(line);
+  }
+  if (keptWarning.length) {
+    log('');
+    for (const line of keptWarning) log(line);
   }
 
   console.log('');

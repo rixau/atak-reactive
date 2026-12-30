@@ -55,6 +55,13 @@ export function getMapCenter(): GeoPoint | null {
 
 const managedUids = new Set<string>();
 
+/**
+ * Create a marker and return its UID.
+ *
+ * The marker is added to the map shortly after this returns, so `getMapItem(uid)`
+ * straight afterwards can be `null`. `updateMarker()` and `removeMarker()` already
+ * work on it. `useMapItems()` updates once it is on the map.
+ */
 export function addMarker(options: MarkerOptions): string | null {
   const raw = getBridge().addMarker(JSON.stringify(options));
   if (raw === 'null') return null;
@@ -62,6 +69,12 @@ export function addMarker(options: MarkerOptions): string | null {
   return raw;
 }
 
+/**
+ * Update a marker's title, type, position or icon.
+ *
+ * `true` means the marker was found and the change was queued, not that it has been
+ * applied. `useMapItems()` updates once it has.
+ */
 export function updateMarker(
   uid: string,
   options: MarkerUpdateOptions,
@@ -69,6 +82,12 @@ export function updateMarker(
   return getBridge().updateMarker(uid, JSON.stringify(options)) === 'true';
 }
 
+/**
+ * Remove a marker from the map.
+ *
+ * `true` means the marker was found and the change was queued, not that it has been
+ * applied. `useMapItems()` updates once it has.
+ */
 export function removeMarker(uid: string): boolean {
   managedUids.delete(uid);
   return getBridge().removeMarker(uid) === 'true';
@@ -78,6 +97,10 @@ export function getManagedUids(): ReadonlySet<string> {
   return managedUids;
 }
 
+/**
+ * Pan the map camera. The move is queued and then animated, so `getMapCenter()`
+ * straight afterwards can return the old center.
+ */
 export function panTo(lat: number, lng: number, zoom?: number): void {
   getBridge().panTo(lat, lng, zoom ?? 0);
 }
@@ -88,11 +111,13 @@ export function getPreference(key: string): string | null {
   return raw;
 }
 
+/** Write an ATAK preference. Applied before this returns: `getPreference()` sees it. */
 export function setPreference(key: string, value: string): boolean {
   const raw = getBridge().setPreference(key, value);
   return raw === 'true';
 }
 
+/** Remove an ATAK preference. Applied before this returns: `getPreference()` sees it. */
 export function removePreference(key: string): boolean {
   const raw = getBridge().removePreference(key);
   return raw === 'true';
