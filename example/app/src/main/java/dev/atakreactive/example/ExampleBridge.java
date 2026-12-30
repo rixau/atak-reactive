@@ -21,6 +21,7 @@ public class ExampleBridge {
     public static final String PING_EVENT = "exampleBridgePing";
 
     private final JsEventTarget view;
+    private final OtherSite otherSite = new OtherSite();
 
     public ExampleBridge(JsEventTarget view) {
         this.view = view;
@@ -48,5 +49,21 @@ public class ExampleBridge {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Starts {@link OtherSite} for the navigation lock tests and returns its port. */
+    @JavascriptInterface
+    public int startOtherSite() {
+        return otherSite.start();
+    }
+
+    @JavascriptInterface
+    public String otherSiteHits() {
+        return otherSite.hits();
+    }
+
+    @JavascriptInterface
+    public void stopOtherSite() {
+        otherSite.stop();
     }
 }

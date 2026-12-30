@@ -50,6 +50,7 @@ import { on, off } from '@atak-reactive/sdk';
 import { runPreferenceTypeTests } from './preferenceTypes';
 import { runCustomBridgeTests } from './customBridge';
 import { runGeofenceTests } from './geofence';
+import { isBundledPage, runNavLockTests } from './navLock';
 import { runBackPressTests } from './backPress';
 import { reportLines, summarize, type Phase } from './testPlan';
 
@@ -644,9 +645,16 @@ export function IntegrationTestPage() {
       .catch(e => addResult('geofence', { name: 'geofence tests ran', pass: false, detail: String(e) }));
 
     // Wait for the geofence tests, and the preference type, custom bridge,
-    // dropdown and nav visibility tests started in phase 1, then the back
-    // presses, then the final count
+    // dropdown and nav visibility tests started in phase 1, then the
+    // navigation lock, then the back presses, then the final count
     Promise.all([geofenceTests, prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(async () => {
+      if (isBundledPage()) {
+        try {
+          (await runNavLockTests()).forEach(r => addResult('navLock', r));
+        } catch (e) {
+          addResult('navLock', { name: 'navigation lock tests ran', pass: false, detail: String(e) });
+        }
+      }
       try {
         (await runBackPressTests()).forEach(r => addResult('backPress', r));
       } catch (e) {
@@ -657,7 +665,7 @@ export function IntegrationTestPage() {
     });
   }, [phase.current === 'geofence-test' ? 'run' : '']);
 
-  const summary = summarize(results, { contacts: contactsSeen.current });
+  const summary = summarize(results, { contacts: contactsSeen.current, bundled: isBundledPage() });
   const { passed, total } = summary;
   const failed = total - passed;
   // Phases that recorded a different number of results than TEST_PLAN says.
