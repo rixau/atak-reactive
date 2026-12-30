@@ -20,6 +20,22 @@ async function withPortHeld<T>(port: number, fn: () => T | Promise<T>): Promise<
   }
 }
 
+/** The web/vite.config.ts that CLI 0.1.x scaffolded. */
+const LEGACY_VITE_CONFIG = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  base: './',
+  build: { outDir: 'dist-assets/web', target: 'chrome80' },
+  server: {
+    host: true,
+    port: 5173,
+    watch: { usePolling: true, interval: 500 },
+  },
+});
+`;
+
 const gradleCalls = (fx: Fixture) => fx.calls().filter((c) => c.startsWith('gradlew'));
 const adbCalls = (fx: Fixture) => fx.calls().filter((c) => c.startsWith('adb'));
 
@@ -249,13 +265,13 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
 
     // simulate a project scaffolded before strictPort existed
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
     runCli(fx, ['init']);
 
     const updated = readFileSync(cfg, 'utf-8');
     expect(updated).toContain('strictPort');
     expect(existsSync(`${cfg}.bak`)).toBe(true);
-    expect(readFileSync(`${cfg}.bak`, 'utf-8')).toContain('port: 5173');
+    expect(readFileSync(`${cfg}.bak`, 'utf-8')).toBe(LEGACY_VITE_CONFIG);
   });
 
   it('leaves an already-current vite.config.ts alone', () => {
@@ -263,9 +279,113 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
     runCli(fx, ['init']);
     const cfg = join(fx.root, 'web', 'vite.config.ts');
     const before = readFileSync(cfg, 'utf-8');
-    runCli(fx, ['init']);
+    const r = runCli(fx, ['init']);
     expect(readFileSync(cfg, 'utf-8')).toBe(before);
     expect(existsSync(`${cfg}.bak`)).toBe(false);
+    expect(r.out).not.toContain('init left it alone');
+  });
+
+  it('prints no kept-files warning for a clean scaffold', () => {
+    const fx = makeFixture({ withWeb: false });
+    expect(runCli(fx, ['init']).out).not.toContain('init kept files');
+  });
+
+  it('recognises the old template despite CRLF endings and trailing whitespace', () => {
+    const fx = makeFixture();
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, LEGACY_VITE_CONFIG.replace(/\n/g, '  \r\n') + '\r\n');
+    runCli(fx, ['init']);
+    expect(readFileSync(cfg, 'utf-8')).toContain('strictPort');
+  });
+
+  it('keeps an existing vite.config.ts.bak when it upgrades the template', () => {
+    const fx = makeFixture();
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
+    writeFileSync(`${cfg}.bak`, '// mine\n');
+    const r = runCli(fx, ['init']);
+    expect(readFileSync(cfg, 'utf-8')).toContain('strictPort');
+    expect(readFileSync(`${cfg}.bak`, 'utf-8')).toBe('// mine\n');
+    expect(r.out).toContain('kept the existing web/vite.config.ts.bak');
+  });
+
+  it.each(['init', 'init --dry-run'])('leaves a customised vite.config.ts alone and says what to add (%s)', (cmd) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    const custom = LEGACY_VITE_CONFIG.replace("base: './',", "base: './',\n  resolve: { alias: { '@': '/src' } },");
+    writeFileSync(cfg, custom);
+    const r = runCli(fx, cmd.split(' '));
+    expect(readFileSync(cfg, 'utf-8')).toBe(custom);
+    expect(existsSync(`${cfg}.bak`)).toBe(false);
+    expect(r.out).toContain('init left it alone');
+    expect(r.out).toContain('server: { port, strictPort: true }');
+    expect(r.out).toContain('devServerPort\\s*=');
+    expect(r.out).not.toContain('Update web/vite.config.ts');
+  });
+
+  it.each([
+    ['a hardcoded port', 'port: 5173, strictPort: true', ''],
+    ['strictPort: false', 'port, strictPort: false', 'devServerPort'],
+    ['a commented-out strictPort', 'port,\n    // strictPort: true,\n', 'devServerPort'],
+  ])('prints the guidance for a config with %s', (_name, server, key) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, `const port = read('${key}');\nexport default { server: { ${server} } };\n`);
+    expect(runCli(fx, ['init']).out).toContain('init left it alone');
+  });
+
+  it.each(['js', 'mjs', 'cjs', 'mts', 'cts'])('checks an existing vite.config.%s on a re-run', (ext) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', `vite.config.${ext}`);
+    writeFileSync(cfg, 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(r.out).toContain(`web/vite.config.${ext} has been customised, so init left it alone`);
+    expect(readFileSync(cfg, 'utf-8')).toBe('export default {};\n');
+  });
+
+  it.each(['js', 'mjs', 'cjs', 'mts', 'cts'])('does not scaffold vite.config.ts next to a vite.config.%s', (ext) => {
+    const fx = makeFixture({ withWeb: false });
+    mkdirSync(join(fx.root, 'web'));
+    writeFileSync(join(fx.root, 'web', `vite.config.${ext}`), 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(existsSync(join(fx.root, 'web', 'vite.config.ts'))).toBe(false);
+    expect(existsSync(join(fx.root, 'web', 'index.html'))).toBe(true);
+    expect(r.out).toContain(`web/vite.config.${ext}: base: './'`);
+  });
+
+  it('says nothing about a customised config that already has both settings', () => {
+    const fx = makeFixture({ withWeb: false });
+    runCli(fx, ['init']);
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    const custom = readFileSync(cfg, 'utf-8').replace("base: './',", "base: './',\n    define: { X: 1 },");
+    writeFileSync(cfg, custom);
+    const r = runCli(fx, ['init']);
+    expect(readFileSync(cfg, 'utf-8')).toBe(custom);
+    expect(r.out).not.toContain('init left it alone');
+  });
+
+  it('keeps files already in a web/ folder that has no package.json', () => {
+    const fx = makeFixture({ withWeb: false });
+    const mine = ['vite.config.ts', 'index.html', 'src/App.tsx'];
+    mkdirSync(join(fx.root, 'web', 'src'), { recursive: true });
+    for (const f of mine) writeFileSync(join(fx.root, 'web', f), '// mine\n');
+
+    const dry = runCli(fx, ['init', '--dry-run']);
+    const real = runCli(fx, ['init']);
+
+    // The build passes without these and the panel is blank, so both runs must say so.
+    for (const out of [dry.out, real.out]) {
+      expect(out).toContain("web/vite.config.ts: base: './' and build.outDir: 'dist-assets/web'");
+      expect(out).toContain('web/index.html: <div id="root"></div> and <script type="module" src="/src/main.tsx">');
+      expect(out).toContain('web/src/App.tsx: a named export');
+      expect(out).not.toContain('web/src/main.tsx: ');
+    }
+    for (const f of mine) {
+      expect(dry.out).toContain(`web/${f} already exists, will be kept`);
+      expect(readFileSync(join(fx.root, 'web', f), 'utf-8')).toBe('// mine\n');
+    }
+    expect(existsSync(join(fx.root, 'web', 'src', 'main.tsx'))).toBe(true);
+    expect(existsSync(join(fx.root, 'web', 'package.json'))).toBe(true);
   });
 
   it('is idempotent — re-running does not duplicate the resValues', () => {
@@ -317,7 +437,7 @@ describe.skipIf(isWin)('init — existing AAR install (the upgrade path)', () =>
   it('still refreshes a stale vite.config.ts on that path', () => {
     const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
     runCli(fx, ['init']);
     expect(readFileSync(cfg, 'utf-8')).toContain('strictPort');
     expect(existsSync(`${cfg}.bak`)).toBe(true);
@@ -486,7 +606,7 @@ describe.skipIf(isWin)('init --dry-run — reports without writing', () => {
   it('does not refresh a stale vite.config.ts or leave a .bak', () => {
     const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
 
     const r = runCli(fx, ['init', '--dry-run']);
 
@@ -504,7 +624,7 @@ describe.skipIf(isWin)('init --dry-run — reports without writing', () => {
       recursive: true,
     });
     const cfg = join(fx.root, 'web', 'vite.config.ts');
-    writeFileSync(cfg, "export default { server: { port: 5173 } };\n");
+    writeFileSync(cfg, LEGACY_VITE_CONFIG);
     const gradlePath = join(fx.root, 'app', 'build.gradle');
     const before = readFileSync(gradlePath, 'utf-8');
 

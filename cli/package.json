@@ -21,7 +21,7 @@
   },
   "type": "module",
   "bin": {
-    "atak-reactive": "./dist/index.cjs"
+    "atak-reactive": "dist/index.cjs"
   },
   "files": [
     "dist"
