@@ -63,10 +63,10 @@ public class ReactiveDropDown extends DropDownReceiver
     private final String assetPath;
     private final String prodUrl;
     private final String devUrl;
-    private final String devHost;
-    private final int devPort;
     private final LinearLayout container;
     private final boolean devMode;
+    /** Finds and reconnects to the dev server; null outside dev mode. */
+    private final DevServerConnection devServer;
     private final Context pluginContext;
 
     /** Set by disposeImpl(); the WebView is destroyed and must not be loaded again. */
@@ -313,9 +313,11 @@ public class ReactiveDropDown extends DropDownReceiver
         this.assetPath = assetPath;
         this.prodUrl = ASSET_BASE + assetPath;
         this.devMode = devMode;
-        this.devHost = resolveDevHost(pluginContext);
-        this.devPort = resolveDevPort(pluginContext);
+        String devHost = resolveDevHost(pluginContext);
+        int devPort = resolveDevPort(pluginContext);
         this.devUrl = "http://" + devHost + ":" + devPort;
+        this.devServer = devMode
+                ? new DevServerConnection(new DevServerHost(), devHost, devPort) : null;
         this.pluginContext = pluginContext;
         if (additionalBridges != null) {
             for (Object extra : additionalBridges) {
@@ -411,7 +413,7 @@ public class ReactiveDropDown extends DropDownReceiver
                 + " — closing the panel and rebuilding the WebView");
         if (disposed) return;
 
-        stopDevRetry();
+        if (devServer != null) devServer.reset();
         WebView dead = webView;
         BridgeEventEmitter oldEmitter = eventEmitter;
         AtakBridge oldBridge = bridge;
@@ -482,40 +484,6 @@ public class ReactiveDropDown extends DropDownReceiver
         }
     }
 
-    // The dev pages leave the body transparent rather than naming a colour: the
-    // WebView is transparent too, so they sit on the configured page background,
-    // whether that is a colour or a drawable the page cannot reproduce.
-    private static final String LOADING_HTML =
-            "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:transparent;display:flex;" +
-            "flex-direction:column;align-items:center;justify-content:center;" +
-            "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
-            "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
-            "opacity:0.5;margin-bottom:22px'>atak-reactive dev</div>" +
-            "<div style='font-size:14px'>Connecting to dev server...</div>" +
-            "</body></html>";
-
-    private static final String DEV_SERVER_ERROR_TEMPLATE =
-            "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:transparent;display:flex;" +
-            "flex-direction:column;align-items:center;justify-content:center;" +
-            "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
-            "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
-            "opacity:0.5;margin-bottom:22px'>atak-reactive dev</div>" +
-            "<div style='font-size:14px;color:%23f87171'>Dev server not running</div>" +
-            "<div style='font-size:13px;margin-top:7px;font-family:monospace;opacity:0.85'>ADDR</div>" +
-            "<div style='font-size:12px;margin-top:24px;opacity:0.7'>Run: npx @atak-reactive/cli dev</div>" +
-            "</body></html>";
-
-    /**
-     * Show the address that was actually tried. Host and port are both resolved at
-     * build time, so when either is wrong the screen otherwise reads as "the server
-     * is down" when the plugin was really looking somewhere else.
-     */
-    private String devServerErrorHtml() {
-        return DEV_SERVER_ERROR_TEMPLATE.replace("ADDR", devUrl);
-    }
-
     @Override
     public void onReceive(Context context, Intent intent) {
         showDropDown(container, HALF_WIDTH, FULL_HEIGHT,
@@ -535,25 +503,7 @@ public class ReactiveDropDown extends DropDownReceiver
         if (disposed || webView == null) return;
 
         if (devMode) {
-            webView.loadUrl(LOADING_HTML);
-
-            new Thread(() -> {
-                boolean reachable = isDevServerReachable();
-                webView.post(() -> {
-                    if (disposed) return;
-                    if (reachable) {
-                        Log.d(TAG, "Dev server reachable, loading from " + devUrl);
-                        stopDevRetry();
-                        clearHistoryOnLoad = true;
-                        appPageLoaded = true;
-                        webView.loadUrl(devUrl);
-                    } else {
-                        Log.w(TAG, "Dev server not running — run: npx @atak-reactive/cli dev");
-                        webView.loadUrl(devServerErrorHtml());
-                        startDevRetry();
-                    }
-                });
-            }).start();
+            devServer.open();
         } else {
             clearHistoryOnLoad = true;
             appPageLoaded = true;
@@ -564,73 +514,6 @@ public class ReactiveDropDown extends DropDownReceiver
             eventEmitter.startListening();
             startPreferenceListener();
             onStartListening(eventEmitter);
-        }
-    }
-
-// ---- dev-only: reconnect when the dev server comes back ----
-    // The dev URL is otherwise loaded once, when the panel opens, so restarting the
-    // server (or restoring a dropped adb tunnel) does nothing until the panel is
-    // closed and reopened. Poll while the error screen is showing.
-    private volatile boolean devRetryRunning;
-
-    /**
-     * Cancellation token. devRetryRunning cannot serve as one: the poller clears it
-     * itself on success. Bumped by every start and stop, main thread only.
-     */
-    private volatile int devRetryGeneration;
-
-    /**
-     * Never runs outside dev mode: guarded here, and both callers already sit inside
-     * `if (devMode)` blocks. A polling thread in a release build would be a leak.
-     */
-    private void startDevRetry() {
-        if (!devMode || devRetryRunning) return;
-        devRetryRunning = true;
-        final int generation = ++devRetryGeneration;
-        Thread t = new Thread(() -> {
-            while (devRetryRunning && generation == devRetryGeneration) {
-                try {
-                    Thread.sleep(2000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                if (!devRetryRunning || generation != devRetryGeneration) return;
-                if (isDevServerReachable()) {
-                    devRetryRunning = false;
-                    final WebView wv = webView;
-                    if (wv != null) {
-                        wv.post(() -> {
-                            // disposeImpl() can land between the probe and this
-                            // dispatch; loading a destroyed WebView crashes.
-                            if (disposed || generation != devRetryGeneration) return;
-                            Log.d(TAG, "Dev server came back — reloading " + devUrl);
-                            clearHistoryOnLoad = true;
-                            appPageLoaded = true;
-                            wv.loadUrl(devUrl);
-                        });
-                    }
-                    return;
-                }
-            }
-        }, "atak-reactive-dev-retry");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private void stopDevRetry() {
-        devRetryRunning = false;
-        devRetryGeneration++;
-    }
-
-    private boolean isDevServerReachable() {
-        try {
-            java.net.Socket socket = new java.net.Socket();
-            socket.connect(new java.net.InetSocketAddress(devHost, devPort), 500);
-            socket.close();
-            return true;
-        } catch (Exception e) {
-            return false;
         }
     }
 
@@ -657,7 +540,7 @@ public class ReactiveDropDown extends DropDownReceiver
      */
     @Override
     public void onDropDownClose() {
-        stopDevRetry();
+        if (devServer != null) devServer.pause();
         if (bridge != null) {
             bridge.getBackPresses().clear();
         }
@@ -771,7 +654,7 @@ public class ReactiveDropDown extends DropDownReceiver
 
     @Override
     public void disposeImpl() {
-        stopDevRetry();
+        if (devServer != null) devServer.reset();
         disposed = true;
         stopPreferenceListener();
         if (eventEmitter != null) {
@@ -785,9 +668,39 @@ public class ReactiveDropDown extends DropDownReceiver
         }
     }
 
-    private class ReactiveWebViewClient extends WebViewClient {
-        private boolean devFallbackTriggered = false;
+    /** Debug builds only: the dev server's side of what this view shows. */
+    private class DevServerHost implements DevServerConnection.Host {
+        @Override
+        public void loadPlaceholder(String url) {
+            if (webView != null && !disposed) webView.loadUrl(url);
+        }
 
+        @Override
+        public void loadApp() {
+            if (webView == null || disposed) return;
+            clearHistoryOnLoad = true;
+            appPageLoaded = true;
+            webView.loadUrl(devUrl);
+        }
+
+        @Override
+        public void post(Runnable task, long delayMs) {
+            WebView wv = webView;
+            if (wv != null) wv.postDelayed(task, delayMs);
+        }
+
+        @Override
+        public void log(String message) {
+            Log.d(TAG, message);
+        }
+
+        @Override
+        public void warn(String message) {
+            Log.w(TAG, message);
+        }
+    }
+
+    private class ReactiveWebViewClient extends WebViewClient {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view,
                 WebResourceRequest request) {
@@ -804,11 +717,8 @@ public class ReactiveDropDown extends DropDownReceiver
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request,
                 WebResourceError error) {
-            if (devMode && !devFallbackTriggered && request.isForMainFrame()) {
-                devFallbackTriggered = true;
-                Log.w(TAG, "Dev server connection lost");
-                view.loadUrl(devServerErrorHtml());
-                startDevRetry();
+            if (devServer != null && request.isForMainFrame()) {
+                devServer.onLoadFailed();
                 return;
             }
             super.onReceivedError(view, request, error);
@@ -840,9 +750,7 @@ public class ReactiveDropDown extends DropDownReceiver
         @Override
         public void onPageFinished(WebView view, String url) {
             Log.d(TAG, "Loaded: " + url);
-            if (url.equals(prodUrl) || url.startsWith(devUrl)) {
-                devFallbackTriggered = false;
-            }
+            if (devServer != null) devServer.onPageFinished(url);
             super.onPageFinished(view, url);
         }
 
