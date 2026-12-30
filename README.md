@@ -188,15 +188,15 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `getPreference(key)` | Read an ATAK preference. |
 | `setPreference(key, value)` | Write an ATAK preference. |
 | `removePreference(key)` | Remove an ATAK preference. |
-| `setDropdownSize(width, height)` | Resize the dropdown panel. Width/height: `'third'`, `'half'`, or `'full'`. |
-| `getDropdownSize()` | Current dropdown dimensions as `{ width, height }` fractions. |
+| `setDropdownSize(width, height)` | Resize the dropdown panel. Width/height: `'third'`, `'half'`, or `'full'`. No-op in a `ReactiveWebView`. |
+| `getDropdownSize()` | Current dropdown dimensions as `{ width, height }` fractions. Always 0.5 x 1.0 in a `ReactiveWebView`. |
 | `setNavVisible(visible)` | Show or hide ATAK's nav buttons. |
 | `getNavVisible()` | Whether ATAK's nav buttons are visible. |
 | `closeDropdown()` | Close the dropdown panel. No-op in a `ReactiveWebView`. |
 | `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. Queued: see [Writes are queued](#writes-are-queued). |
 | `setItemMetaDouble(uid, key, value)` | Write double metadata. Queued. |
 | `setItemMetaBool(uid, key, value)` | Write boolean metadata. Queued. |
-| `getItemMeta(uid, key)` | Read string metadata from any map item. Cannot read values written as double or boolean. |
+| `getItemMeta(uid, key)` | Read string metadata from any map item. The Java side throws for a value stored as a double or boolean ([#130](https://github.com/rixau/atak-reactive/issues/130)). |
 | `sendCot(event, dispatch)` | Send a CoT message. Dispatch: `'external'`, `'internal'`, or `'both'`. |
 | `sendCotToContacts(event, uids)` | Unicast CoT to specific contacts. |
 | `sendBroadcast(action, extras?)` | Send an ATAK internal broadcast. |
@@ -275,15 +275,15 @@ than assuming the first update is yours.
 |-------|--------------------|---------------|
 | Marker, shape and route changes | Can be the old state | `useMapItems()` |
 | `setNavVisible()` | `getNavVisible()` can be the old value | `useNavVisible()` |
-| `setDropdownSize()` | `getDropdownSize()` is the requested size | `useDropdownSize()` |
+| `setDropdownSize()` | `getDropdownSize()` is the requested size (not in a `ReactiveWebView`, where the call does nothing) | `useDropdownSize()` |
 | `startNavigation()`, `stopNavigation()` | `getNavigationState()` can be the old state | `useNavigationState()` |
 | `panTo()` | `getMapCenter()` can be the old center | No event reports it |
 | `setPreference()`, `removePreference()` | `getPreference()` is the new value: these are not queued | |
 
 A new item is not on the map until its own add has run. `updateMarker()`, `updateShape()`,
 `updateRoute()` and the matching removes work straight after the add, but calls that look
-the item up on the map, such as `setItemMeta()` and `createGeofence()`, can fail until
-`useMapItems()` includes it.
+the item up on the map can fail until `useMapItems()` includes it: `setItemMeta()` returns
+`false`, and `createGeofence()` does nothing without reporting it.
 
 ### Reacting to radial menu buttons
 

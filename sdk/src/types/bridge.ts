@@ -45,17 +45,20 @@ export interface NativeBridge {
   distanceTo(lat1: number, lng1: number, lat2: number, lng2: number): string;
   /** Queued. "true" means the item was found; getItemMeta() can still return the old value. */
   setItemMeta(uid: string, key: string, value: string): string;
-  /** Queued. "true" means the item was found. getItemMeta() cannot read the value back. */
+  /** Queued. "true" means the item was found. getItemMeta() on the value throws in Java (#130). */
   setItemMetaDouble(uid: string, key: string, value: number): string;
-  /** Queued. "true" means the item was found. getItemMeta() cannot read the value back. */
+  /** Queued. "true" means the item was found. getItemMeta() on the value throws in Java (#130). */
   setItemMetaBool(uid: string, key: string, value: boolean): string;
-  /** String metadata only. Does not wait for queued writes. */
+  /** Does not wait for queued writes. Throws in Java for a value stored as a double or boolean (#130). */
   getItemMeta(uid: string, key: string): string;
   /** Not queued: getPreference() sees the new value at once. */
   setPreference(key: string, value: string): string;
   /** Not queued: getPreference() sees the removal at once. */
   removePreference(key: string): string;
-  /** Queued, but getDropdownSize() returns the requested size at once, before it is applied. */
+  /**
+   * Queued, but getDropdownSize() returns the requested size at once, before it is
+   * applied. A no-op in a ReactiveWebView, where getDropdownSize() is always 0.5 x 1.0.
+   */
   setDropdownSize(width: string, height: string): void;
   getDropdownSize(): string;
   /** Queued: getNavVisible() can still return the old value. */
@@ -71,7 +74,7 @@ export interface NativeBridge {
   answerBackPress?(id: number, handled: boolean): void;
   /** Queued. "true" means the marker was found and an iconUri was given. */
   setMarkerIcon(uid: string, optionsJson: string): string;
-  /** Queued. "true" means the name was free and the parent, if any, was found. */
+  /** Queued. "true" means this plugin had not created that name yet and the parent, if any, was found. */
   createMapGroup(name: string, parentName: string): string;
   /** Queued. "true" means this plugin had created the group. */
   removeMapGroup(name: string): string;

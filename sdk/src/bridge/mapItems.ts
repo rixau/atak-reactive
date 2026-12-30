@@ -52,8 +52,8 @@ export function setItemMeta(uid: string, key: string, value: string): boolean {
 
 /**
  * Write numeric metadata on any map item. Queued like `setItemMeta()`: `true` means
- * accepted, not applied. `getItemMeta()` reads strings only, so it cannot read the
- * value back.
+ * accepted, not applied. Reading the value back with `getItemMeta()` throws in Java
+ * (#130).
  */
 export function setItemMetaDouble(uid: string, key: string, value: number): boolean {
   return getBridge().setItemMetaDouble(uid, key, value) === 'true';
@@ -61,8 +61,8 @@ export function setItemMetaDouble(uid: string, key: string, value: number): bool
 
 /**
  * Write boolean metadata on any map item. Queued like `setItemMeta()`: `true` means
- * accepted, not applied. `getItemMeta()` reads strings only, so it cannot read the
- * value back.
+ * accepted, not applied. Reading the value back with `getItemMeta()` throws in Java
+ * (#130).
  */
 export function setItemMetaBool(uid: string, key: string, value: boolean): boolean {
   return getBridge().setItemMetaBool(uid, key, value) === 'true';
@@ -70,9 +70,9 @@ export function setItemMetaBool(uid: string, key: string, value: boolean): boole
 
 /**
  * Read string metadata from any map item. Does not wait for queued writes, so it can
- * return the old value straight after `setItemMeta()`. Values written with
- * `setItemMetaDouble()` or `setItemMetaBool()` are not strings and cannot be read
- * with it.
+ * return the old value straight after `setItemMeta()`. For a value stored as a
+ * double or boolean, such as one written with `setItemMetaDouble()` or
+ * `setItemMetaBool()`, it throws in Java (#130).
  */
 export function getItemMeta(uid: string, key: string): string | null {
   const raw = getBridge().getItemMeta(uid, key);

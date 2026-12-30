@@ -19,22 +19,38 @@ interface Method {
   optional: boolean;
 }
 
-/** Methods of NativeBridge, read from the type declaration itself. */
+/**
+ * Methods of NativeBridge, read from the type declaration itself. Anything that
+ * would make its method list or a parameter count ambiguous is an error.
+ */
 function declaredMethods(): Map<string, Method> {
   const file = join(sdkSrc, 'types', 'bridge.ts');
   const source = ts.createSourceFile(file, readFileSync(file, 'utf-8'), ts.ScriptTarget.Latest);
-  const bridge = source.statements.find(
+  const bridges = source.statements.filter(
     (s): s is ts.InterfaceDeclaration =>
       ts.isInterfaceDeclaration(s) && s.name.text === 'NativeBridge',
   );
-  if (!bridge) throw new Error('could not locate NativeBridge in types/bridge.ts');
+  if (bridges.length !== 1) {
+    throw new Error(`expected one NativeBridge in types/bridge.ts, found ${bridges.length}`);
+  }
+  const bridge = bridges[0]!;
+  if (bridge.heritageClauses) {
+    throw new Error('NativeBridge extends another type, whose methods this test does not read');
+  }
 
   const methods = new Map<string, Method>();
   for (const member of bridge.members) {
     if (!ts.isMethodSignature(member) || !ts.isIdentifier(member.name)) {
       throw new Error('NativeBridge has a member that is not a plain method; teach this test to read it');
     }
-    methods.set(member.name.text, {
+    const name = member.name.text;
+    if (methods.has(name)) {
+      throw new Error(`NativeBridge declares ${name} more than once; Java needs one signature`);
+    }
+    if (member.parameters.some((p) => p.questionToken || p.dotDotDotToken)) {
+      throw new Error(`NativeBridge.${name} has an optional or rest parameter; Java needs a fixed count`);
+    }
+    methods.set(name, {
       params: member.parameters.length,
       optional: member.questionToken !== undefined,
     });
@@ -49,14 +65,14 @@ function javaMethods(): Map<string, number> {
   const src = stripJavaComments(readFileSync(files[0]!, 'utf-8'));
 
   const methods = new Map<string, number>();
-  for (const m of src.matchAll(/@JavascriptInterface\s+public\s+[\w.]+\s+(\w+)\s*\(([^)]*)\)/g)) {
+  for (const m of src.matchAll(/@(?:[\w.]+\.)?JavascriptInterface\s+public\s+[\w.]+\s+(\w+)\s*\(([^)]*)\)/g)) {
     const params = m[2]!.trim();
     methods.set(m[1]!, params === '' ? 0 : params.split(',').length);
   }
 
   // Every annotation must have been read, so an unusual signature or an overload
   // fails here with its cause, not as a missing method.
-  const annotated = src.match(/@JavascriptInterface\b/g)?.length ?? 0;
+  const annotated = src.match(/@(?:[\w.]+\.)?JavascriptInterface\b/g)?.length ?? 0;
   if (methods.size !== annotated) {
     throw new Error(
       `AtakBridge has ${annotated} @JavascriptInterface annotations but ${methods.size} distinct ` +

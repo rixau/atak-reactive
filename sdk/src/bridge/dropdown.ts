@@ -10,7 +10,8 @@ export type DropdownDimension = 'third' | 'half' | 'full';
 /**
  * Resize the dropdown panel. The resize is queued. `getDropdownSize()` returns the
  * requested size straight away; `useDropdownSize()` and the `dropDownSizeChanged`
- * event report the size once ATAK has applied it.
+ * event report the size once ATAK has applied it. A no-op inside a ReactiveWebView,
+ * where `getDropdownSize()` always returns 0.5 x 1.0.
  */
 export function setDropdownSize(
   width: DropdownDimension,

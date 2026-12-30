@@ -8,8 +8,9 @@ function getBridge(): NativeBridge {
 /**
  * Create a map group.
  *
- * `true` means the name was free and the parent was found, and the group was queued to
- * be added; `getMapGroups()` straight afterwards can be without it. A parent must
+ * `true` means this plugin had not already created that name, the parent was found, and
+ * the group was queued to be added; `getMapGroups()` straight afterwards can be without
+ * it. A clash with a group ATAK already has still returns `true`. A parent must
  * already be on the map, so creating a parent and its child back to back can return
  * `false` for the child.
  */
