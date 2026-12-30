@@ -45,12 +45,11 @@ import {
   getChatHistory,
   getConversations,
   openConversation,
-  createGeofence,
-  removeGeofence,
 } from '@atak-reactive/sdk';
 import { on, off } from '@atak-reactive/sdk';
 import { runPreferenceTypeTests } from './preferenceTypes';
 import { runCustomBridgeTests } from './customBridge';
+import { runGeofenceTests } from './geofence';
 import { reportLines, summarize, type Phase } from './testPlan';
 
 interface TestResult {
@@ -78,12 +77,16 @@ export function IntegrationTestPage() {
   void trackedContact; // used to verify hook doesn't crash
   const chatMessages = useChat('__test_integration__');
   const geofenceAlerts = useGeofenceAlerts();
+  // The geofence tests run across renders, so they read the hooks through refs.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const alertsRef = useRef(geofenceAlerts);
+  alertsRef.current = geofenceAlerts;
   const [results, setResults] = useState<(TestResult & { phase: Phase })[]>([]);
   const testMarkerUid = useRef<string | null>(null);
   const testShapeUid = useRef<string | null>(null);
   const testCircleUid = useRef<string | null>(null);
   const testRouteUid = useRef<string | null>(null);
-  const testGeofenceShapeUid = useRef<string | null>(null);
   const prefTests = useRef<Promise<void> | null>(null);
   const bridgeTests = useRef<Promise<void> | null>(null);
   const navTests = useRef<Promise<void> | null>(null);
@@ -632,45 +635,16 @@ export function IntegrationTestPage() {
       detail: `${geofenceAlerts.length} alerts`,
     });
 
-    // createGeofence + removeGeofence roundtrip
-    // Create a circle to attach a geofence to
-    const circleUid = addCircle({
-      center: { lat: 38.897, lng: -77.036 },
-      radius: 200,
-      title: 'TEST_GEOFENCE_CIRCLE',
-    });
+    const geofenceTests = runGeofenceTests({
+      items: () => itemsRef.current,
+      alerts: () => alertsRef.current,
+    })
+      .then(rs => rs.forEach(r => addResult('geofence', r)))
+      .catch(e => addResult('geofence', { name: 'geofence tests ran', pass: false, detail: String(e) }));
 
-    if (circleUid) {
-      testGeofenceShapeUid.current = circleUid;
-
-      try {
-        createGeofence({
-          shapeUid: circleUid,
-          trigger: 'both',
-          monitoredTypes: 'all',
-        });
-        addResult('geofence', { name: 'createGeofence no crash', pass: true, detail: `on ${circleUid}` });
-      } catch (e) {
-        addResult('geofence', { name: 'createGeofence no crash', pass: false, detail: String(e) });
-      }
-
-      try {
-        removeGeofence(circleUid);
-        addResult('geofence', { name: 'removeGeofence no crash', pass: true });
-      } catch (e) {
-        addResult('geofence', { name: 'removeGeofence no crash', pass: false, detail: String(e) });
-      }
-
-      // Clean up the test circle
-      removeShape(circleUid);
-    } else {
-      addResult('geofence', { name: 'createGeofence no crash', pass: false, detail: 'could not create test circle' });
-      addResult('geofence', { name: 'removeGeofence no crash', pass: false, detail: 'could not create test circle' });
-    }
-
-    // Wait for the preference type, custom bridge, dropdown and nav visibility
-    // tests started in phase 1, then the final count
-    Promise.all([prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(() => {
+    // Wait for the geofence tests, and the preference type, custom bridge,
+    // dropdown and nav visibility tests started in phase 1, then the final count
+    Promise.all([geofenceTests, prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(() => {
       phase.current = 'done';
       setDone(true);
     });
