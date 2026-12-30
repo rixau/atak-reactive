@@ -285,6 +285,11 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
     expect(r.out).not.toContain('init left it alone');
   });
 
+  it('prints no kept-files warning for a clean scaffold', () => {
+    const fx = makeFixture({ withWeb: false });
+    expect(runCli(fx, ['init']).out).not.toContain('init kept files');
+  });
+
   it('recognises the old template despite CRLF endings and trailing whitespace', () => {
     const fx = makeFixture();
     const cfg = join(fx.root, 'web', 'vite.config.ts');
@@ -318,6 +323,36 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
     expect(r.out).not.toContain('Update web/vite.config.ts');
   });
 
+  it.each([
+    ['a hardcoded port', 'port: 5173, strictPort: true', ''],
+    ['strictPort: false', 'port, strictPort: false', 'devServerPort'],
+    ['a commented-out strictPort', 'port,\n    // strictPort: true,\n', 'devServerPort'],
+  ])('prints the guidance for a config with %s', (_name, server, key) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', 'vite.config.ts');
+    writeFileSync(cfg, `const port = read('${key}');\nexport default { server: { ${server} } };\n`);
+    expect(runCli(fx, ['init']).out).toContain('init left it alone');
+  });
+
+  it.each(['js', 'mjs', 'cjs', 'mts', 'cts'])('checks an existing vite.config.%s on a re-run', (ext) => {
+    const fx = makeFixture({ aarVersion: BUILT_CLI_VERSION });
+    const cfg = join(fx.root, 'web', `vite.config.${ext}`);
+    writeFileSync(cfg, 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(r.out).toContain(`web/vite.config.${ext} has been customised, so init left it alone`);
+    expect(readFileSync(cfg, 'utf-8')).toBe('export default {};\n');
+  });
+
+  it.each(['js', 'mjs', 'cjs', 'mts', 'cts'])('does not scaffold vite.config.ts next to a vite.config.%s', (ext) => {
+    const fx = makeFixture({ withWeb: false });
+    mkdirSync(join(fx.root, 'web'));
+    writeFileSync(join(fx.root, 'web', `vite.config.${ext}`), 'export default {};\n');
+    const r = runCli(fx, ['init']);
+    expect(existsSync(join(fx.root, 'web', 'vite.config.ts'))).toBe(false);
+    expect(existsSync(join(fx.root, 'web', 'index.html'))).toBe(true);
+    expect(r.out).toContain(`web/vite.config.${ext}: base: './'`);
+  });
+
   it('says nothing about a customised config that already has both settings', () => {
     const fx = makeFixture({ withWeb: false });
     runCli(fx, ['init']);
@@ -336,8 +371,15 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
     for (const f of mine) writeFileSync(join(fx.root, 'web', f), '// mine\n');
 
     const dry = runCli(fx, ['init', '--dry-run']);
-    runCli(fx, ['init']);
+    const real = runCli(fx, ['init']);
 
+    // The build passes without these and the panel is blank, so both runs must say so.
+    for (const out of [dry.out, real.out]) {
+      expect(out).toContain("web/vite.config.ts: base: './' and build.outDir: 'dist-assets/web'");
+      expect(out).toContain('web/index.html: <div id="root"></div> and <script type="module" src="/src/main.tsx">');
+      expect(out).toContain('web/src/App.tsx: a named export');
+      expect(out).not.toContain('web/src/main.tsx: ');
+    }
     for (const f of mine) {
       expect(dry.out).toContain(`web/${f} already exists, will be kept`);
       expect(readFileSync(join(fx.root, 'web', f), 'utf-8')).toBe('// mine\n');

@@ -47,9 +47,9 @@ export const BUILT_CLI_VERSION: string = JSON.parse(
  * skipped up front.
  */
 const PORT_BASE = 20000; // claimed ports: 20000-29999
-const BLOCK_SIZE = 100;
-const BLOCK_COUNT = 100;
-const LOCK_BASE = 10000; // lock ports: 10000-10099, one per block
+const BLOCK_SIZE = 200;
+const BLOCK_COUNT = 50;
+const LOCK_BASE = 10000; // lock ports: 10000-10049, one per block
 
 /**
  * Bind a lock port on one fixed address, with no fallback. holdPort's :: then
