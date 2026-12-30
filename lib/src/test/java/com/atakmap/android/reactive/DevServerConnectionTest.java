@@ -43,9 +43,14 @@ public class DevServerConnectionTest {
         /** Whether data: pages finish as soon as they are loaded. */
         boolean finishPlaceholders = true;
         String lastPlaceholder;
+        /** Something that happens on the UI thread while a check waits for its answer. */
+        Runnable duringProbe;
+        DevServerConnection.Check lastCheck;
 
-        private boolean probe() {
+        private boolean probe(DevServerConnection.Check check) {
             probes++;
+            lastCheck = check;
+            if (duringProbe != null) duringProbe.run();
             return up;
         }
 
@@ -57,7 +62,7 @@ public class DevServerConnectionTest {
         public void loadPlaceholder(String url) {
             lastPlaceholder = url;
             loads.add(url.contains("Dev server not running") ? "error" : "loading");
-            if (finishPlaceholders) later(this::finishPlaceholder, 0);
+            if (finishPlaceholders) later(() -> connection.onPageFinished(url), 0);
         }
 
         void finishPlaceholder() {
@@ -147,7 +152,58 @@ public class DevServerConnectionTest {
         p.finishPlaceholders = false;
         p.connection.open();
         p.advance(10_000);
-        p.assertLoads("loading", "loading", "loading", "loading", "app");
+        p.assertLoads("loading", "loading", "loading", "app");
+    }
+
+    @Test
+    public void onlyTheLatestAttemptAtAPlaceholderCounts() {
+        Panel p = new Panel();
+        p.up = true;
+        p.finishPlaceholders = false;
+        p.connection.open();
+        String first = p.lastPlaceholder;
+        p.advance(DevServerConnection.PLACEHOLDER_TIMEOUT_MS);
+        p.assertLoads("loading", "loading");
+
+        // The first attempt was only slow. The second is still loading.
+        p.connection.onPageFinished(first);
+        p.assertLoads("loading", "loading");
+
+        p.finishPlaceholder();
+        p.assertLoads("loading", "loading", "app");
+        p.advance(20_000);
+        p.assertLoads("loading", "loading", "app");
+    }
+
+    @Test
+    public void theErrorPageFinishingLateIsNotTheLoadingPageFinishing() {
+        Panel p = new Panel();
+        p.connection.open();
+        p.advance(100);
+        String error = p.lastPlaceholder;
+        p.connection.pause();
+
+        p.up = true;
+        p.finishPlaceholders = false;
+        p.connection.open();
+        p.advance(100);
+        p.connection.onPageFinished(error);
+        p.assertLoads("loading", "error", "loading");
+        p.finishPlaceholder();
+        p.assertLoads("loading", "error", "loading", "app");
+    }
+
+    @Test
+    public void aFailureUnderTheLoadingPageIsLeftToTheCheck() {
+        Panel p = new Panel();
+        p.up = true;
+        p.connection.open();
+        p.connection.onPageFinished(p.lastPlaceholder);
+        // The previous page's own reload failing, before the check has a result.
+        p.failLoad();
+        p.assertLoads("loading");
+        p.advance(10_000);
+        p.assertLoads("loading", "app");
     }
 
     @Test
@@ -250,7 +306,63 @@ public class DevServerConnectionTest {
         p.assertLoads("loading", "error", "error", "app");
     }
 
+    @Test
+    public void aSecondFailureLeavesAnErrorPageThatIsStillLoadingAlone() {
+        Panel p = new Panel();
+        p.up = true;
+        p.connection.open();
+        p.advance(100);
+        p.up = false;
+        p.finishPlaceholders = false;
+        p.failLoad();
+        p.failLoad();
+        p.assertLoads("loading", "app", "error");
+    }
+
     // --- pause, resume, reset ---
+
+    @Test
+    public void resumeWithTheAppWaitingForThePlaceholderDoesNotCheckAgain() {
+        Panel p = new Panel();
+        p.up = true;
+        p.finishPlaceholders = false;
+        p.connection.open();
+        p.advance(100);
+        p.connection.pause();
+        p.connection.resume();
+        p.advance(100);
+        assertEquals(1, p.probes);
+        p.finishPlaceholder();
+        p.advance(10_000);
+        p.assertLoads("loading", "app");
+        assertEquals(1, p.probes);
+    }
+
+    @Test
+    public void aSlowCheckIsCancelledByPauseResetAndReopen() {
+        for (int i = 0; i < 3; i++) {
+            Panel p = new Panel();
+            p.up = true;
+            int which = i;
+            p.duringProbe = () -> {
+                p.duringProbe = null;
+                assertTrue(p.lastCheck.isWanted());
+                if (which == 0) p.connection.pause();
+                if (which == 1) p.connection.reset();
+                if (which == 2) p.connection.open();
+                assertFalse("still wanted: " + which, p.lastCheck.isWanted());
+            };
+            p.connection.open();
+            p.advance(20_000);
+            if (which == 2) {
+                p.assertLoads("loading", "loading", "app");
+                assertEquals(2, p.probes);
+            } else {
+                p.assertLoads("loading");
+                assertEquals(1, p.probes);
+            }
+        }
+    }
 
     @Test
     public void resumeStartsCheckingAgainAfterAFailedLoad() {
@@ -379,6 +491,11 @@ public class DevServerConnectionTest {
 
     /** Accepts one connection and answers it with the given bytes, then closes. */
     private static boolean checkAgainst(String response, List<String> request) throws Exception {
+        return checkAgainst(response, request, 0);
+    }
+
+    private static boolean checkAgainst(String response, List<String> request, long delayMs)
+            throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             Thread t = new Thread(() -> {
                 try (Socket s = server.accept()) {
@@ -387,13 +504,14 @@ public class DevServerConnectionTest {
                     StringBuilder got = new StringBuilder();
                     while (got.indexOf("\r\n\r\n") < 0) got.append((char) in.read());
                     request.add(got.toString());
+                    Thread.sleep(delayMs);
                     s.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
                 } catch (Exception ignored) {
                     // the assertion on the result reports it
                 }
             });
             t.start();
-            boolean up = DevServerConnection.answersHttp("127.0.0.1", server.getLocalPort());
+            boolean up = DevServerConnection.answersHttp("127.0.0.1", server.getLocalPort(), () -> true);
             t.join(5_000);
             return up;
         }
@@ -408,6 +526,23 @@ public class DevServerConnectionTest {
         assertTrue(checkAgainst("HTTP/1.1 200 OK\r\n\r\n"));
         assertTrue(checkAgainst("HTTP/1.1 403 Forbidden\r\n\r\n"));
         assertTrue(checkAgainst("HTTP/1.0 500 Oops\r\n\r\n"));
+    }
+
+    @Test(timeout = 20_000)
+    public void aServerThatIsSlowToAnswerIsUp() throws Exception {
+        assertTrue(checkAgainst("HTTP/1.1 200 OK\r\n\r\n", new ArrayList<>(), 3_000));
+    }
+
+    @Test(timeout = 20_000)
+    public void aCancelledCheckStopsWaitingForAnAnswer() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            long start = System.nanoTime();
+            long cancelAt = start + 300_000_000L;
+            assertFalse(DevServerConnection.answersHttp("127.0.0.1", server.getLocalPort(),
+                    () -> System.nanoTime() < cancelAt));
+            long tookMs = (System.nanoTime() - start) / 1_000_000L;
+            assertTrue("took " + tookMs + " ms", tookMs < 3_000);
+        }
     }
 
     @Test
@@ -435,14 +570,14 @@ public class DevServerConnectionTest {
         try (ServerSocket server = new ServerSocket(0)) {
             port = server.getLocalPort();
         }
-        assertFalse(DevServerConnection.answersHttp("127.0.0.1", port));
+        assertFalse(DevServerConnection.answersHttp("127.0.0.1", port, () -> true));
     }
 
-    @Test(timeout = 10_000)
+    @Test(timeout = 20_000)
     public void aServerThatNeverAnswersTimesOut() throws Exception {
         // The backlog completes the connection; nothing ever reads or answers.
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            assertFalse(DevServerConnection.answersHttp("127.0.0.1", server.getLocalPort()));
+            assertFalse(DevServerConnection.answersHttp("127.0.0.1", server.getLocalPort(), () -> true));
         }
     }
 }

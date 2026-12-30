@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -43,7 +44,14 @@ final class DevServerConnection {
 
     /** Whether the dev server is up. Called on a background thread. */
     interface Probe {
-        boolean isUp();
+        /** May give up and return anything once the check is no longer wanted. */
+        boolean isUp(Check check);
+    }
+
+    /** A check of the server in progress. */
+    interface Check {
+        /** False once the check was cancelled. Called from any thread. */
+        boolean isWanted();
     }
 
     /** Runs a task on a background thread after a delay. */
@@ -54,12 +62,15 @@ final class DevServerConnection {
     private enum Page { NONE, LOADING, ERROR, APP }
 
     static final long RETRY_MS = 2000;
-    /** How long a placeholder gets to finish before it is loaded again. */
+    /** How long a placeholder gets to finish before it is loaded again; doubles each time. */
     static final long PLACEHOLDER_TIMEOUT_MS = 500;
-    static final int PLACEHOLDER_ATTEMPTS = 4;
+    static final int PLACEHOLDER_ATTEMPTS = 3;
 
     private static final int CONNECT_TIMEOUT_MS = 500;
-    private static final int RESPONSE_TIMEOUT_MS = 2000;
+    /** Long, because Vite can be up and still slow to answer, e.g. in a plugin's transform. */
+    private static final int RESPONSE_TIMEOUT_MS = 10_000;
+    /** How soon a check waiting for an answer notices that it was cancelled. */
+    private static final int CANCEL_POLL_MS = 250;
 
     // The dev pages leave the body transparent rather than naming a colour: the
     // WebView is transparent too, so they sit on the configured page background,
@@ -72,11 +83,8 @@ final class DevServerConnection {
             "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
             "opacity:0.5;margin-bottom:22px'>atak-reactive dev</div>";
 
-    /** Tells the loading page's URL from the error page's. */
-    private static final String LOADING_MARKER = "Connecting";
-
     static final String LOADING_HTML = PAGE_START +
-            "<div style='font-size:14px'>" + LOADING_MARKER + " to dev server...</div>" +
+            "<div style='font-size:14px'>Connecting to dev server...</div>" +
             "</body></html>";
 
     private static final String ERROR_TEMPLATE = PAGE_START +
@@ -102,7 +110,11 @@ final class DevServerConnection {
     private boolean settled = true;
     /** What to load once {@link #current} has settled, or null. */
     private Page next;
-    /** Cancels the timeout of a placeholder that has been replaced. */
+    /**
+     * The latest attempt at loading a placeholder, also written into its URL. The
+     * finish or timeout of an earlier one is ignored: a retry is still loading then,
+     * and the app must not be loaded over it.
+     */
     private int placeholderId;
 
     /** Between open()/resume() and pause(); no checks run otherwise. */
@@ -116,7 +128,7 @@ final class DevServerConnection {
 
     DevServerConnection(Host host, String devHost, int devPort) {
         this(host, "http://" + devHost + ":" + devPort,
-                () -> answersHttp(devHost, devPort), DevServerConnection::startThread);
+                check -> answersHttp(devHost, devPort, check), DevServerConnection::startThread);
     }
 
     DevServerConnection(Host host, String devUrl, Probe probe, Background background) {
@@ -177,7 +189,10 @@ final class DevServerConnection {
     }
 
     void onPageFinished(String url) {
-        if (!settled && placeholder(url) == current) settle();
+        if (!settled && url != null && url.startsWith("data:")
+                && url.contains(attemptMarker(placeholderId))) {
+            settle();
+        }
     }
 
     private void startChecking(long delayMs) {
@@ -187,7 +202,7 @@ final class DevServerConnection {
     private void check(int token, long delayMs) {
         background.run(() -> {
             if (token != generation) return;
-            boolean up = probe.isUp();
+            boolean up = probe.isUp(() -> token == generation);
             host.post(() -> onChecked(token, up), 0);
         }, delayMs);
     }
@@ -225,13 +240,12 @@ final class DevServerConnection {
     private void load(Page page) {
         current = page;
         next = null;
-        int id = ++placeholderId;
         if (page == Page.APP) {
             settled = true;
             host.loadApp();
         } else {
             settled = false;
-            loadPlaceholder(id, 1);
+            loadPlaceholder(1);
         }
     }
 
@@ -241,16 +255,18 @@ final class DevServerConnection {
      * if it does not finish, and after a few tries carry on regardless rather than
      * wait for ever.
      */
-    private void loadPlaceholder(int id, int attempt) {
-        host.loadPlaceholder(current == Page.LOADING ? LOADING_HTML : errorHtml);
+    private void loadPlaceholder(int attempt) {
+        int id = ++placeholderId;
+        host.loadPlaceholder((current == Page.LOADING ? LOADING_HTML : errorHtml)
+                + attemptMarker(id));
         host.post(() -> {
             if (id != placeholderId || settled) return;
             if (attempt < PLACEHOLDER_ATTEMPTS) {
-                loadPlaceholder(id, attempt + 1);
+                loadPlaceholder(attempt + 1);
             } else {
                 settle();
             }
-        }, PLACEHOLDER_TIMEOUT_MS);
+        }, PLACEHOLDER_TIMEOUT_MS << (attempt - 1));
     }
 
     private void settle() {
@@ -258,9 +274,9 @@ final class DevServerConnection {
         if (next != null) load(next);
     }
 
-    private static Page placeholder(String url) {
-        if (url == null || !url.startsWith("data:")) return Page.NONE;
-        return url.contains(LOADING_MARKER) ? Page.LOADING : Page.ERROR;
+    /** An HTML comment, so it changes the URL but not the page. */
+    private static String attemptMarker(int id) {
+        return "<!--attempt-" + id + "-->";
     }
 
     private static void startThread(Runnable task, long delayMs) {
@@ -282,9 +298,10 @@ final class DevServerConnection {
      * device whether or not anything is listening on the host, then drops it (#101).
      *
      * A plain socket rather than HttpURLConnection: no proxy, redirects, retries or
-     * cleartext policy to get in the way, and one deadline covers the response.
+     * cleartext policy to get in the way, and one deadline covers the response. Gives up
+     * early once the check is cancelled, so slow checks do not pile up.
      */
-    static boolean answersHttp(String devHost, int devPort) {
+    static boolean answersHttp(String devHost, int devPort, Check check) {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(devHost, devPort), CONNECT_TIMEOUT_MS);
             long deadline = System.nanoTime() + RESPONSE_TIMEOUT_MS * 1_000_000L;
@@ -296,9 +313,14 @@ final class DevServerConnection {
             int read = 0;
             while (read < start.length) {
                 long left = (deadline - System.nanoTime()) / 1_000_000L;
-                if (left <= 0) return false;
-                socket.setSoTimeout((int) left);
-                int n = in.read(start, read, start.length - read);
+                if (left <= 0 || !check.isWanted()) return false;
+                socket.setSoTimeout((int) Math.min(left, CANCEL_POLL_MS));
+                int n;
+                try {
+                    n = in.read(start, read, start.length - read);
+                } catch (SocketTimeoutException e) {
+                    continue;
+                }
                 if (n < 0) return false;
                 read += n;
             }
