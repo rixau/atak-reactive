@@ -1,0 +1,40 @@
+// Gradle init script for CI builds: fetch from Google's public mirror of Maven
+// Central first, and from Maven Central itself only for what the mirror lacks
+// or rate-limits (#116). As with any repository, a mirror that keeps answering
+// 5xx fails the build.
+//
+// Maven Central answers 429 to a rate-limited address, and a hosted runner can
+// be limited before the build's first request: then every request fails for as
+// long as the job runs. Gradle already retries a 429 three times, and more
+// retries only make that job slower to fail. A cache would avoid it too, but
+// jobs that hold private SDK files must not save one (check-gradle-cache.sh).
+//
+// Usage: ./gradlew --init-script <path to this file> <task>...
+// Mirror: https://storage-download.googleapis.com/maven-central/index.html
+
+def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def centralUrl = 'https://repo.maven.apache.org/maven2/'
+def fallbackName = 'MavenCentralBehindMirror'
+
+// Points each Maven Central entry at the mirror, in place so the order of the
+// other repositories stays the same, and adds Maven Central right after it.
+def useMirror = { repos ->
+    repos.withType(MavenArtifactRepository).all { repo ->
+        if (repo.name.startsWith(fallbackName)) return
+        if (repo.url?.host != 'repo.maven.apache.org') return
+        repo.url = mirrorUrl
+        repos.maven {
+            name = fallbackName
+            url = centralUrl
+        }
+    }
+}
+
+beforeSettings { settings ->
+    useMirror(settings.pluginManagement.repositories)
+    useMirror(settings.dependencyResolutionManagement.repositories)
+}
+beforeProject { project ->
+    useMirror(project.buildscript.repositories)
+    useMirror(project.repositories)
+}

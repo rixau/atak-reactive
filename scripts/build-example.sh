@@ -70,6 +70,7 @@ done
 # Clear old outputs so the lookup below cannot pick up a stale APK.
 rm -rf example/app/build/outputs/apk
 (cd example && ./gradlew --no-daemon assembleCivRelease \
+    --init-script "${ROOT}/scripts/maven-central-mirror.init.gradle" \
     -PatakVersion="${ATAK_VERSION}" \
     -Psdk.path="${SDK}" \
     -Ptakdev.plugin="${SDK}/atak-gradle-takdev.jar" \

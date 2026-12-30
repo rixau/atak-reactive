@@ -114,7 +114,7 @@ jobs:
               example/*|lib/*|sdk/*|\
               scripts/build-example.sh|scripts/download-sdk.sh|\
               scripts/verify-checksum.sh|scripts/ci-checksums.sha256|\
-              scripts/check-ci-artifacts.sh|\
+              scripts/check-ci-artifacts.sh|scripts/maven-central-mirror.init.gradle|\
               .github/workflows/e2e-emulator.yml)
                 relevant "$f changed"
                 ;;

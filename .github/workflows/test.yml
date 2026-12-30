@@ -106,6 +106,7 @@ jobs:
         run: |
           cd lib
           ./gradlew :bridge:assembleRelease \
+            --init-script ../scripts/maven-central-mirror.init.gradle \
             -PatakSdkPath=sdks/${{ matrix.atak-version }}/main.jar \
             -PatakVersion=${{ matrix.atak-version }}
 
@@ -158,6 +159,7 @@ jobs:
         run: |
           cd lib
           ./gradlew :bridge:testReleaseUnitTest \
+            --init-script ../scripts/maven-central-mirror.init.gradle \
             -PatakSdkPath=sdks/5.6.0/main.jar \
             -PatakVersion=5.6.0
 

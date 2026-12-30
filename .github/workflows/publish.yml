@@ -204,6 +204,7 @@ jobs:
         run: |
           cd lib
           ./gradlew :bridge:publishAndReleaseToMavenCentral \
+            --init-script ../scripts/maven-central-mirror.init.gradle \
             -PatakSdkPath=sdks/${{ matrix.atak-version }}/main.jar \
             -PatakVersion=${{ matrix.atak-version }} \
             -PRELEASE_SIGNING_ENABLED=true
