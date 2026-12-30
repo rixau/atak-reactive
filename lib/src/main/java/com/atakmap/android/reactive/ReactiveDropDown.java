@@ -11,10 +11,8 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 
@@ -75,7 +73,6 @@ public class ReactiveDropDown extends DropDownReceiver
     private volatile boolean disposed = false;
 
     private WebView webView;
-    private WebViewAssetLoader assetLoader;
     private AtakBridge bridge;
     /** Volatile so {@link #emitToJs} can read it from any thread. */
     private volatile BridgeEventEmitter eventEmitter;
@@ -349,7 +346,8 @@ public class ReactiveDropDown extends DropDownReceiver
         this.devUrl = "http://" + devHost + ":" + devPort;
         this.devServer = devMode
                 ? new DevServerConnection(new DevServerHost(), devHost, devPort) : null;
-        this.navigationLock = new NavigationLock(TAG, mapView.getContext(),
+        this.navigationLock = new NavigationLock(
+                LockedWebViewClient.host(TAG, mapView.getContext()),
                 devMode ? devUrl : prodUrl, devMode);
         this.pluginContext = pluginContext;
         if (additionalBridges != null) {
@@ -382,7 +380,7 @@ public class ReactiveDropDown extends DropDownReceiver
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         // Use plugin context for assets (web files are in the plugin APK, not ATAK's)
-        assetLoader = new WebViewAssetLoader.Builder()
+        WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/",
                         new WebViewAssetLoader.AssetsPathHandler(pluginContext))
                 .build();
@@ -423,7 +421,7 @@ public class ReactiveDropDown extends DropDownReceiver
             Log.d(TAG, "Registered bridge: " + extra.getKey());
         }
 
-        webView.setWebViewClient(new ReactiveWebViewClient());
+        webView.setWebViewClient(new ReactiveWebViewClient(assetLoader));
         webView.setWebChromeClient(new ReactiveWebChromeClient());
         webView.loadUrl("about:blank");
 
@@ -733,37 +731,9 @@ public class ReactiveDropDown extends DropDownReceiver
         }
     }
 
-    private class ReactiveWebViewClient extends WebViewClient {
-        @RequiresApi(Build.VERSION_CODES.N)
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return navigationLock.overrideUrlLoading(request.getUrl().toString(),
-                    request.isForMainFrame(), request.hasGesture());
-        }
-
-        /**
-         * What Android 5 and 6 call. It does not say whether the user tapped, so
-         * outside links are refused there, nor which frame it is for, so data: and
-         * blob: get the benefit of the doubt.
-         */
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            return navigationLock.overrideUrlLoading(url, false, false);
-        }
-
-        @Override
-        public WebResourceResponse shouldInterceptRequest(WebView view,
-                WebResourceRequest request) {
-            WebResourceResponse blocked = navigationLock.intercept(request);
-            if (blocked != null) return blocked;
-            if (assetLoader != null) {
-                WebResourceResponse response = assetLoader
-                        .shouldInterceptRequest(request.getUrl());
-                if (response != null) {
-                    return navigationLock.secure(response);
-                }
-            }
-            return super.shouldInterceptRequest(view, request);
+    private class ReactiveWebViewClient extends LockedWebViewClient {
+        ReactiveWebViewClient(WebViewAssetLoader assetLoader) {
+            super(navigationLock, assetLoader);
         }
 
         @Override

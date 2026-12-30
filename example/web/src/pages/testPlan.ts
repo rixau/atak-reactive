@@ -10,6 +10,8 @@
 export interface DeviceFacts {
   /** Contacts the contacts phase saw, or null if that phase never ran. */
   contacts: number | null;
+  /** Whether the page is the APK's bundled one; the navigation lock is off otherwise. */
+  bundled: boolean;
 }
 
 /**
@@ -35,6 +37,8 @@ export const TEST_PLAN = {
   contacts: (f: DeviceFacts) => (f.contacts ? 3 : 2),
   chat: () => 5,
   geofence: () => 4,
+  // navLock.ts
+  navLock: (f: DeviceFacts) => (f.bundled ? 6 : 0),
   // backPress.tsx, last: it needs the panel to itself.
   backPress: () => 2,
 } satisfies Record<string, (f: DeviceFacts) => number>;

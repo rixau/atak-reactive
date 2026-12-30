@@ -28,11 +28,11 @@ final class NavigationPolicy {
     static final String ANY_ORIGIN = "*";
 
     /**
-     * No IPv6 literals and no wildcard hosts: a Content-Security-Policy source cannot
-     * name the first, and the second is not an origin.
+     * No IPv6 literals or underscores: Chromium ignores a Content-Security-Policy
+     * source with either, so iframes would stay blocked. A wildcard is not an origin.
      */
     private static final Pattern ORIGIN = Pattern.compile(
-            "(https?)://([a-z0-9_-]+(?:\\.[a-z0-9_-]+)*)(?::([0-9]{1,5}))?",
+            "https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)*(?::([1-9][0-9]{0,4}))?",
             Pattern.CASE_INSENSITIVE);
 
     /** The app's own origin first, then the ones the plugin added. */
@@ -126,9 +126,14 @@ final class NavigationPolicy {
         return "frame-src" + sources + " data: blob:; form-action" + sources;
     }
 
-    /** A URL fit for the log: no query or fragment, which can hold private data. */
+    /** A URL fit for the log: no user name, password, query or fragment. */
     static String describe(String url) {
         if (url == null) return "null";
+        int host = url.indexOf("://") + 3;
+        if (host > 2) {
+            int at = url.lastIndexOf('@', authorityEnd(url, host));
+            if (at >= host) url = url.substring(0, host) + url.substring(at + 1);
+        }
         int end = 0;
         while (end < url.length() && end < 100 && "?#,".indexOf(url.charAt(end)) < 0) end++;
         return end < url.length() ? url.substring(0, end) + "..." : url;
@@ -136,19 +141,15 @@ final class NavigationPolicy {
 
     private static String parseAllowedOrigin(String value) {
         Matcher m = value == null ? null : ORIGIN.matcher(value);
-        if (m == null || !m.matches() || !isPort(m.group(3))) {
+        if (m == null || !m.matches()
+                || (m.group(1) != null && Integer.parseInt(m.group(1)) > 65535)) {
             throw new IllegalArgumentException("Not an origin: " + value + ". Use http or https, "
                     + "a host and optionally a port, with nothing after it, such as "
                     + "\"https://maps.example.com\" or \"http://10.0.0.5:8080\", or \"*\" to "
-                    + "allow every site. Wildcard hosts and IPv6 addresses are not supported.");
+                    + "allow every site. Wildcards, IPv6 addresses and underscores are not "
+                    + "supported.");
         }
         return originOf(value);
-    }
-
-    private static boolean isPort(String port) {
-        if (port == null) return true;
-        int n = Integer.parseInt(port);
-        return n > 0 && n < 65536;
     }
 
     /**
@@ -161,15 +162,20 @@ final class NavigationPolicy {
         if (!scheme.equals("http") && !scheme.equals("https")) return null;
         int start = scheme.length() + 3;
         if (!url.startsWith("://", scheme.length())) return null;
-        int end = start;
-        while (end < url.length() && "/\\?#".indexOf(url.charAt(end)) < 0) end++;
-        String authority = url.substring(start, end).toLowerCase(Locale.ROOT);
+        String authority = url.substring(start, authorityEnd(url, start))
+                .toLowerCase(Locale.ROOT);
         if (authority.isEmpty() || authority.indexOf('@') >= 0) return null;
         String defaultPort = scheme.equals("https") ? ":443" : ":80";
         if (authority.endsWith(defaultPort)) {
             authority = authority.substring(0, authority.length() - defaultPort.length());
         }
         return scheme + "://" + authority;
+    }
+
+    private static int authorityEnd(String url, int start) {
+        int end = start;
+        while (end < url.length() && "/\\?#".indexOf(url.charAt(end)) < 0) end++;
+        return end;
     }
 
     private static String schemeOf(String url) {

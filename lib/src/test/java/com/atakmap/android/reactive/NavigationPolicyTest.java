@@ -133,7 +133,8 @@ public class NavigationPolicyTest {
                 "https:maps.example.com", SITE + "/", SITE + "/tiles", SITE + "?a", SITE + "#a",
                 " " + SITE, SITE + " ", SITE + "\n", "https://*.example.com", "https://*",
                 "https://user@maps.example.com", SITE + ":", SITE + ":0", SITE + ":65536",
-                SITE + ":80a", "https://a..b", "https://[::1]:8080", "ftp://example.com",
+                SITE + ":80a", SITE + ":99999",
+                SITE + ":0443", "http://10.0.0.5:08080", "http://my_host.localhost:18137", "https://a..b", "https://[::1]:8080", "ftp://example.com",
                 "file://", "data:", "null", SITE + "; script-src *", SITE + "," + SITE}) {
             try {
                 locked.withAllowedOrigins("https://ok.example", origin);
@@ -185,6 +186,12 @@ public class NavigationPolicyTest {
     public void theLogLeavesOutQueriesAndContent() {
         assertEquals("https://a.example/b...",
                 NavigationPolicy.describe("https://a.example/b?token=secret#x"));
+        assertEquals("https://a.example/b",
+                NavigationPolicy.describe("https://user:p@ss@a.example/b"));
+        assertEquals("https://a.example...",
+                NavigationPolicy.describe("https://user:secret@a.example?x@y"));
+        assertEquals("https://a.example/@b", NavigationPolicy.describe("https://a.example/@b"));
+        assertEquals("mailto:a@example.com", NavigationPolicy.describe("mailto:a@example.com"));
         assertEquals("data:text/html...", NavigationPolicy.describe("data:text/html,<b>x</b>"));
         assertEquals("tel:5550100", NavigationPolicy.describe("tel:5550100"));
         assertEquals("null", NavigationPolicy.describe(null));
