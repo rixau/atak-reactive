@@ -78,6 +78,8 @@ devServerPort=5174
 
 `dev` and `serve` both read it, and use it for the Gradle build, the `adb reverse` tunnel, and Vite. Pass `--port <n>` to override for a single run. Changing the port requires `dev`, since it rebuilds the APK.
 
+Running `vite` directly uses the same port only if `web/vite.config.ts` has `strictPort` and `devServerPort` support. Running `init` again upgrades an older template you haven't edited, saving it as `vite.config.ts.bak` unless that file already exists. It never replaces a config you've edited; if either setting is missing, it prints what to add.
+
 If the port is busy, the CLI stops before building and tells you — it will not silently move to another port or disturb another plugin's session.
 
 **4. Wireless debugging (no USB)**

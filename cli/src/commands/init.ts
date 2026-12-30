@@ -41,6 +41,57 @@ const LEGACY_WEB_BUILD_TASK =
   /(?:\/\/ atak-reactive: build web assets before assembling APK\s*\n)?task buildWebAssets\(type: Exec\) \{\s*\n\s*workingDir "\$\{rootDir\}\/web"\s*\n\s*commandLine 'npm', 'run', 'build'\s*\n\}\s*\npreBuild\.dependsOn buildWebAssets[ \t]*\n?/;
 
 /**
+ * The web/vite.config.ts init wrote before it had strictPort and devServerPort
+ * support. CLI 0.1.x all shipped this one; every release since ships the current
+ * template. Only an unedited copy is replaced, so a config someone changed is
+ * never lost.
+ */
+const LEGACY_VITE_CONFIG = `import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  base: './',
+  build: { outDir: 'dist-assets/web', target: 'chrome80' },
+  server: {
+    host: true,
+    port: 5173,
+    watch: { usePolling: true, interval: 500 },
+  },
+});
+`;
+
+/** Printed when a customised web/vite.config.ts lacks the dev server port support. */
+const VITE_CONFIG_GUIDANCE = [
+  'Warning: web/vite.config.ts is not a template init wrote, so init left it alone.',
+  '  It is missing strictPort or devServerPort support. The debug APK only looks for the',
+  '  dev server on devServerPort (local.properties, default 5173). Without these settings,',
+  '  running vite directly can start on another port, and the panel will not find it.',
+  '  Add this to web/vite.config.ts:',
+  '',
+  "    import { existsSync, readFileSync } from 'fs';",
+  '',
+  "    const props = existsSync('../local.properties') ? readFileSync('../local.properties', 'utf-8') : '';",
+  '    const port =',
+  '      Number(process.env.ATAK_DEV_PORT) ||',
+  '      Number(/^\\s*devServerPort\\s*=\\s*(\\d+)/m.exec(props)?.[1]) ||',
+  '      5173;',
+  '',
+  '  and set these in its server block, replacing any existing port:',
+  '',
+  '    server: { port, strictPort: true }',
+  '',
+];
+
+/** Files init scaffolds into web/ as is. */
+const WEB_TEMPLATE_FILES = ['tsconfig.json', 'vite.config.ts', 'index.html', 'src/main.tsx', 'src/App.tsx'];
+
+/** Ignore line endings and trailing whitespace, which editors and git change on their own. */
+function normalizeText(text: string): string {
+  return text.replace(/[ \t\r]+$/gm, '').trimEnd();
+}
+
+/**
  * Builds web/ before every APK, unless gradle.properties sets
  * atakReactive.buildWeb=false. That switch has to live in the project: a build
  * server that can't run Node (TAK's third-party signing pipeline runs a plain
@@ -338,25 +389,28 @@ function applyAlwaysOnPatches(
     log('Added Gradle task to build web assets before the APK');
   }
 
-  const webDir = join(root, 'web');
-  if (existsSync(join(webDir, 'package.json'))) {
-    // An older vite.config.ts has `port: 5173` and no strictPort, so Vite walks to
-    // the next free port while the APK still probes the configured one. Keep a
-    // backup, since the developer may have edited it.
-    const viteConfig = join(webDir, 'vite.config.ts');
-    const templateConfig = join(__dirname, 'templates', 'web', 'vite.config.ts');
-    if (existsSync(viteConfig) && existsSync(templateConfig)) {
-      const current = readFileSync(viteConfig, 'utf-8');
-      if (!current.includes('strictPort')) {
-        if (opts.dryRun) {
-          pending.push('Update web/vite.config.ts (adds strictPort + devServerPort support)');
-        } else {
-          writeFileSync(`${viteConfig}.bak`, current);
-          cpSync(templateConfig, viteConfig);
-          log('Updated web/vite.config.ts for strictPort + devServerPort');
-          log('  previous version saved as web/vite.config.ts.bak');
-        }
+  // 9. web/vite.config.ts. The old template has `port: 5173` and no strictPort, so
+  // Vite walks to the next free port while the APK still probes the configured one.
+  const viteConfig = join(root, 'web', 'vite.config.ts');
+  if (existsSync(viteConfig)) {
+    const current = readFileSync(viteConfig, 'utf-8');
+    if (normalizeText(current) === normalizeText(LEGACY_VITE_CONFIG)) {
+      if (opts.dryRun) {
+        pending.push('Update web/vite.config.ts (adds strictPort + devServerPort support)');
+      } else {
+        const backup = `${viteConfig}.bak`;
+        const keepBackup = existsSync(backup);
+        if (!keepBackup) writeFileSync(backup, current);
+        cpSync(join(__dirname, 'templates', 'web', 'vite.config.ts'), viteConfig);
+        log('Updated web/vite.config.ts for strictPort + devServerPort');
+        log(
+          keepBackup
+            ? '  kept the existing web/vite.config.ts.bak (the replaced file was an unedited template)'
+            : '  previous version saved as web/vite.config.ts.bak',
+        );
       }
+    } else if (!current.includes('strictPort') || !current.includes('devServerPort')) {
+      VITE_CONFIG_GUIDANCE.forEach((line) => log(line));
     }
   }
 
@@ -566,6 +620,9 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
       log('  ✓ web/ folder already exists');
     } else {
       log('  + Create web/ folder with React + Vite + TypeScript');
+      for (const file of WEB_TEMPLATE_FILES) {
+        if (existsSync(join(webDir, file))) log(`  ✓ web/${file} already exists, will be kept`);
+      }
       log('  + Run npm install in web/');
     }
 
@@ -718,11 +775,14 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
 
     mkdirSync(join(webDir, 'src'), { recursive: true });
 
-    for (const file of ['tsconfig.json', 'vite.config.ts', 'index.html']) {
-      cpSync(join(webTemplates, file), join(webDir, file));
+    // web/ can exist without a package.json; whatever is in it belongs to the developer.
+    for (const file of WEB_TEMPLATE_FILES) {
+      if (existsSync(join(webDir, file))) {
+        log(`web/${file} already exists, kept`);
+      } else {
+        cpSync(join(webTemplates, file), join(webDir, file));
+      }
     }
-    cpSync(join(webTemplates, 'src', 'main.tsx'), join(webDir, 'src', 'main.tsx'));
-    cpSync(join(webTemplates, 'src', 'App.tsx'), join(webDir, 'src', 'App.tsx'));
 
     const projectName = basename(root);
     const pkgTemplate = readFileSync(join(webTemplates, 'package.json.tmpl'), 'utf-8');
