@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
 import { join, basename } from 'path';
 import {
   CLI_VERSION,
@@ -102,7 +102,14 @@ function viteConfigGuidance(name: string): string[] {
 }
 
 /** Files init scaffolds into web/ as is. */
-const WEB_TEMPLATE_FILES = ['tsconfig.json', 'vite.config.ts', 'index.html', 'src/main.tsx', 'src/App.tsx'];
+const WEB_TEMPLATE_FILES = [
+  'tsconfig.json',
+  'vite.config.ts',
+  'index.html',
+  'src/main.tsx',
+  'src/App.tsx',
+  'src/vite-env.d.ts',
+];
 
 /** What the rest of the scaffold relies on in each file, for when the developer's own is kept. */
 const WEB_FILE_NEEDS: Record<string, string> = {
@@ -110,27 +117,77 @@ const WEB_FILE_NEEDS: Record<string, string> = {
   'index.html': '<div id="root"></div> and <script type="module" src="/src/main.tsx"></script>',
   'src/main.tsx': 'code that renders App into #root',
   'src/App.tsx': 'a named export: export function App()',
+  'src/vite-env.d.ts': '/// <reference types="vite/client" />',
 };
+
+/** Whether anything is at path. Unlike existsSync, true for a dangling link, which a copy would write through. */
+function isTaken(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
 
 /** Existing web/ files a scaffold keeps, as template name -> the developer's file name. */
 function findKeptWebFiles(webDir: string): Map<string, string> {
   const kept = new Map<string, string>();
   for (const file of WEB_TEMPLATE_FILES) {
-    const existing = file === 'vite.config.ts' ? findViteConfig(webDir) : file;
-    if (existing && existsSync(join(webDir, existing))) kept.set(file, existing);
+    const existing = (file === 'vite.config.ts' && findViteConfig(webDir)) || file;
+    if (isTaken(join(webDir, existing))) kept.set(file, existing);
   }
   return kept;
 }
 
-/** The build passes without these, but the panel is blank, so say so up front. */
+/** Without most of these the build passes and the panel is blank, so say so up front. */
 function keptWebFilesWarning(kept: Map<string, string>): string[] {
   const needs = [...kept].filter(([file]) => WEB_FILE_NEEDS[file]);
   if (!needs.length) return [];
   return [
     'Warning: init kept files that were already in web/. Check that they have what the',
-    '  scaffold needs, or the panel can be blank even though the build passes:',
+    '  scaffold needs, or the build can fail, or pass and leave the panel blank:',
     ...needs.map(([file, existing]) => `    web/${existing}: ${WEB_FILE_NEEDS[file]}`),
   ];
+}
+
+/** The line in the scaffolded src/main.tsx that needs Vite's types to compile. */
+const MAIN_USES_VITE_ENV = 'const isDev = import.meta.env.DEV;';
+
+/** A file's text, or '' if it can't be read (a dangling link, a link to a directory, no permission). */
+function readTextIfReadable(path: string): string {
+  try {
+    return readFileSync(path, 'utf-8');
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a TypeScript file under dir references vite/client or declares import.meta.env itself. */
+function sourceHasViteTypes(dir: string): boolean {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  return entries.some((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceHasViteTypes(path);
+    if (!/\.[cm]?tsx?$/.test(entry.name)) return false;
+    return /^\s*(?:\/\/\/\s*<reference\s+types=["']vite\/client["']|(?:declare\s+)?interface\s+ImportMeta\s*\{[^}]*\benv\b)/m
+      .test(readTextIfReadable(path));
+  });
+}
+
+/**
+ * Whether web/src already gets Vite's types. Deliberately narrow: a second
+ * reference is harmless, while a wrong yes leaves the build broken.
+ */
+function hasViteTypes(webDir: string): boolean {
+  return (
+    sourceHasViteTypes(join(webDir, 'src')) ||
+    ['tsconfig.json', 'tsconfig.app.json'].some((name) =>
+      /"types"\s*:\s*\[[^\]]*"vite\/client"/.test(
+        readTextIfReadable(join(webDir, name)).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ''),
+      ),
+    )
+  );
 }
 
 /** Ignore line endings and trailing whitespace, which editors and git change on their own. */
@@ -459,6 +516,29 @@ function applyAlwaysOnPatches(
       }
     } else if (!hasDevPortSupport(current)) {
       viteConfigGuidance(viteConfigName).forEach((line) => log(line));
+    }
+  }
+
+  // 9a. Vite's types. init used to scaffold a main.tsx that needs them without the
+  // file that loads them, so `npm run build` failed (#132). A web/ without a
+  // package.json gets the file from the scaffold instead.
+  const webDir = join(root, 'web');
+  const mainTsx = join(webDir, 'src', 'main.tsx');
+  if (
+    existsSync(join(webDir, 'package.json')) &&
+    readTextIfReadable(mainTsx).includes(MAIN_USES_VITE_ENV) &&
+    !hasViteTypes(webDir)
+  ) {
+    const viteEnv = join(webDir, 'src', 'vite-env.d.ts');
+    if (isTaken(viteEnv)) {
+      log("Warning: src/main.tsx uses import.meta.env, but nothing in web/ loads Vite's types,");
+      log('  so `npm run build` fails. web/src/vite-env.d.ts exists, so init left it alone. It needs:');
+      log('    /// <reference types="vite/client" />');
+    } else if (opts.dryRun) {
+      pending.push("Add web/src/vite-env.d.ts (Vite's types, which src/main.tsx needs to build)");
+    } else {
+      cpSync(join(__dirname, 'templates', 'web', 'src', 'vite-env.d.ts'), viteEnv);
+      log("Added web/src/vite-env.d.ts (Vite's types, which src/main.tsx needs to build)");
     }
   }
 

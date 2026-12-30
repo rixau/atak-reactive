@@ -643,6 +643,9 @@ One Java relay per domain, one JS store, N hooks. Debouncing on the Java side, f
 # Unit tests (headless, no emulator needed)
 cd sdk && npm test          # 153 tests via vitest
 
+# Scaffold a new project from this checkout and build it (after npm ci in cli/ and sdk/)
+./scripts/check-scaffold-build.sh
+
 # Integration smoke test (emulator)
 # Open plugin in ATAK → tap Test tab
 cd example && ./scripts/integration-test.sh
