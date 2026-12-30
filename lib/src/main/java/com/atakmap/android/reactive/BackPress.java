@@ -34,23 +34,33 @@ final class BackPress {
     static boolean handle(WebView webView, AtakBridge bridge, BridgeEventEmitter emitter) {
         if (webView == null || isPlaceholder(webView.getUrl())) return false;
 
-        if (bridge != null && emitter != null) {
-            BackPressTracker presses = bridge.getBackPresses();
-            if (presses.isUnresponsive(SystemClock.uptimeMillis())) {
-                Log.w(TAG, "The page has not answered an earlier back press; closing the panel");
-                presses.abandon();
-                return false;
+        if (bridge == null || emitter == null) return goBack(webView);
+
+        BackPressTracker presses = bridge.getBackPresses();
+        return presses.handle(new BackPressTracker.Page() {
+            @Override
+            public boolean hasHandler() {
+                return bridge.isBackHandlerEnabled();
             }
-            if (bridge.isBackHandlerEnabled()) {
-                int id = presses.press();
+
+            @Override
+            public void send(int id) {
                 emitter.emit("backPressed", "{\"id\":" + id + "}");
                 // Queued behind the emit, so a busy UI thread is not held
                 // against the page.
                 webView.post(() -> presses.delivered(id, SystemClock.uptimeMillis()));
-                return true;
             }
-        }
-        return goBack(webView);
+
+            @Override
+            public boolean goBack() {
+                return BackPress.goBack(webView);
+            }
+
+            @Override
+            public void onUnresponsive() {
+                Log.w(TAG, "The page has not answered an earlier back press; closing the panel");
+            }
+        }, SystemClock.uptimeMillis());
     }
 
     /**

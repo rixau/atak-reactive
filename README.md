@@ -325,7 +325,8 @@ the last handler has gone goes on to router history or closes the panel. In a
   `navigate()`, `startTransition`) is not covered. The handler stays mounted until it lands,
   and a second quick press runs it again. A view that is its own route needs no handler:
   back already leaves it.
-- If the handler throws, the press counts as not handled and takes the next step back.
+- If the handler throws while it is still mounted, the press counts as not handled and takes
+  the next step back.
 
 **A page that hangs.** If a press gets no answer from the page for 3 seconds, the next press
 closes the panel. A page that was only slow still gets the presses made while it was busy.

@@ -1,5 +1,6 @@
 package com.atakmap.android.reactive.bridge;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
@@ -169,6 +170,105 @@ public class BackPressTrackerTest {
         presses.pageDeclared();
         assertFalse(presses.isUnresponsive(LIMIT));
         assertFalse(presses.answer(old, false));
+    }
+
+    /** A page whose handler flag stays set, as a hung page's does, until told otherwise. */
+    private static class FakePage implements BackPressTracker.Page {
+        final BackPressTracker presses;
+        long now = 0;
+        boolean handler = true;
+        int history = 0;
+        int lastSent = 0;
+        int refused = 0;
+
+        FakePage(BackPressTracker presses) {
+            this.presses = presses;
+        }
+
+        boolean pressAt(long time) {
+            now = time;
+            return presses.handle(this, time);
+        }
+
+        @Override
+        public boolean hasHandler() {
+            return handler;
+        }
+
+        @Override
+        public void send(int id) {
+            lastSent = id;
+            presses.delivered(id, now);
+        }
+
+        @Override
+        public boolean goBack() {
+            if (history == 0) return false;
+            history--;
+            return true;
+        }
+
+        @Override
+        public void onUnresponsive() {
+            refused++;
+        }
+    }
+
+    @Test
+    public void aHungPageTakesPressesOnlyUntilTheWaitIsOver() {
+        FakePage page = new FakePage(answeringPage());
+        // History is no way out: a hung page cannot go back either.
+        page.history = 1;
+        assertTrue(page.pressAt(0));
+        assertTrue(page.pressAt(LIMIT - 1));
+        int sent = page.lastSent;
+        assertFalse(page.pressAt(LIMIT));
+        assertFalse(page.pressAt(LIMIT + 1));
+        assertEquals(sent, page.lastSent);
+        assertEquals(1, page.history);
+        assertEquals(2, page.refused);
+        // Recovering late must not go back on top of the close.
+        assertFalse(page.presses.answer(sent, false));
+    }
+
+    @Test
+    public void aSlowPageThatAnsweredGetsTheNextPress() {
+        FakePage page = new FakePage(answeringPage());
+        assertTrue(page.pressAt(0));
+        int first = page.lastSent;
+        page.presses.answer(first, true);
+        assertTrue(page.pressAt(LIMIT * 2));
+        assertNotEquals(first, page.lastSent);
+        assertEquals(0, page.refused);
+    }
+
+    /** Closing, hiding or reloading clears, so the reopened panel starts a new wait. */
+    @Test
+    public void aClearedPressDoesNotRefuseTheNextOne() {
+        FakePage page = new FakePage(answeringPage());
+        assertTrue(page.pressAt(0));
+        page.presses.clear();
+        assertTrue(page.pressAt(LIMIT * 2));
+        assertFalse(page.pressAt(LIMIT * 3));
+    }
+
+    @Test
+    public void withNoHandlerAPressGoesBackThenCloses() {
+        FakePage page = new FakePage(answeringPage());
+        page.handler = false;
+        page.history = 1;
+        assertTrue(page.pressAt(0));
+        assertFalse(page.pressAt(1));
+        assertEquals(0, page.lastSent);
+        assertEquals(0, page.refused);
+    }
+
+    @Test
+    public void anOlderSdkIsSentEveryPress() {
+        FakePage page = new FakePage(new BackPressTracker());
+        assertTrue(page.pressAt(0));
+        assertTrue(page.pressAt(LIMIT * 10));
+        assertEquals(0, page.refused);
     }
 
     /** Answers race the panel closing: each press is claimed at most once, and none after. */

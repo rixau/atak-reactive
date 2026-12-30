@@ -36,20 +36,22 @@ function dispatch({ id }: { id?: number }) {
   handlers.forEach((e) => {
     if (!top || e.order > top.order) top = e;
   });
-  const run = top?.run;
+  const entry = top;
   let handled = false;
   try {
-    if (run) {
+    if (entry) {
       // Rendered before the next press is looked at, so that one sees the UI this
       // one leaves behind: a second quick press must not run the same handler.
       flushSync(() => {
-        run();
+        entry.run();
         handled = true;
       });
     }
   } finally {
-    // A handler that threw has not used the press. Going on to the next step back
-    // is what keeps a broken handler from taking the back button away.
+    // A handler that threw used the press if it got as far as closing its UI. If
+    // it is still there, going on to the next step back is what keeps a broken
+    // handler from taking the back button away.
+    if (entry && !handlers.has(entry)) handled = true;
     if (id !== undefined) answerBackPress(id, handled);
   }
 }

@@ -42,6 +42,21 @@ public final class BackPressTracker {
      */
     public static final long UNRESPONSIVE_AFTER_MS = 3000;
 
+    /** What a press can be offered to. */
+    public interface Page {
+        /** Whether the page says it has a useBackHandler mounted. */
+        boolean hasHandler();
+
+        /** Send the press, then call {@link #delivered} once it has been handed over. */
+        void send(int id);
+
+        /** Go back in history; false when there is nowhere to go back to. */
+        boolean goBack();
+
+        /** The press is being refused because the page looks hung. */
+        void onUnresponsive();
+    }
+
     /** Handed over, but not yet run in the page: its wait has not started. */
     private static final long NOT_DELIVERED = -1;
 
@@ -63,8 +78,27 @@ public final class BackPressTracker {
         pageAnswers = true;
     }
 
+    /**
+     * Decide what becomes of a back press. UI thread.
+     *
+     * @return true if it was used or sent to the page; false when the host should
+     *         close the panel
+     */
+    public boolean handle(Page page, long now) {
+        if (isUnresponsive(now)) {
+            page.onUnresponsive();
+            abandon();
+            return false;
+        }
+        if (page.hasHandler()) {
+            page.send(press());
+            return true;
+        }
+        return page.goBack();
+    }
+
     /** A press is about to be sent to the page. Returns the ID to send with it. */
-    public synchronized int press() {
+    synchronized int press() {
         lastId++;
         if (pageAnswers) unanswered.put(lastId, NOT_DELIVERED);
         return lastId;
@@ -97,7 +131,7 @@ public final class BackPressTracker {
     }
 
     /** Whether a press has been waiting so long that the page looks hung. */
-    public synchronized boolean isUnresponsive(long now) {
+    synchronized boolean isUnresponsive(long now) {
         for (long deliveredAt : unanswered.values()) {
             if (deliveredAt != NOT_DELIVERED && now - deliveredAt >= UNRESPONSIVE_AFTER_MS) {
                 return true;
@@ -111,7 +145,7 @@ public final class BackPressTracker {
      * answer to an earlier press still shows that the page has recovered, but
      * must not go back or close anything on top of that.
      */
-    public synchronized void abandon() {
+    synchronized void abandon() {
         abandonedUpTo = lastId;
         unused.clear();
     }

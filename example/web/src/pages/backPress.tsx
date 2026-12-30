@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { sendBroadcast, useBackHandler } from '@atak-reactive/sdk';
 
@@ -37,8 +38,7 @@ async function pressTwice(withModal: boolean): Promise<string> {
   window.history.pushState(window.history.state, '');
   window.addEventListener('popstate', onPop);
   try {
-    root.render(<Probe withModal={withModal} onStep={s => steps.push(s)} />);
-    await new Promise(r => setTimeout(r, 100));
+    flushSync(() => root.render(<Probe withModal={withModal} onStep={s => steps.push(s)} />));
     // Both are on their way before this page can react to either.
     sendBroadcast(BACK_PRESS);
     sendBroadcast(BACK_PRESS);

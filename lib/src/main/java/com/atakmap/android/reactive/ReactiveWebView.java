@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.view.View;
 import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
@@ -533,6 +534,19 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         }
         if (hostResumed) {
             onResume();
+        }
+    }
+
+    /**
+     * A back press the page has not answered is dropped once this view is hidden,
+     * by the host or along with a parent (a tab switch): the answer must not go
+     * back or close anything when the view is shown again.
+     */
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE && bridge != null) {
+            bridge.getBackPresses().clear();
         }
     }
 

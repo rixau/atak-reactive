@@ -285,7 +285,33 @@ describe('useBackHandler answers', () => {
     unmount();
   });
 
-  it('answers "not used" when the handler throws', async () => {
+  it('answers "used" when the handler throws after closing its view', async () => {
+    const answer = answers();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { useBackHandler } = await loadModules();
+    function Detail({ close }: { close: () => void }) {
+      useBackHandler(() => {
+        close();
+        throw new Error('broken handler');
+      });
+      return 'detail';
+    }
+    function App() {
+      const [open, setOpen] = useState(true);
+      return open ? createElement(Detail, { close: () => setOpen(false) }) : 'list';
+    }
+    const { container, unmount } = render(createElement(App));
+
+    act(() => press(1));
+    expect(container.textContent).toBe('list');
+    expect(answer.mock.calls).toEqual([[1, true]]);
+    expect(error.mock.calls.flat().map(String).join()).toContain('broken handler');
+
+    unmount();
+    error.mockRestore();
+  });
+
+  it('answers "not used" when the handler throws before doing anything', async () => {
     const answer = answers();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { useBackHandler } = await loadModules();
