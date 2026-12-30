@@ -1,6 +1,7 @@
 import { useSelfLocation, useMapEvent, sendBroadcast } from '@atak-reactive/sdk';
 import { TOUCH_TARGET } from '../touch';
 import { BackButtonDemo } from '../BackButtonDemo';
+import { SlowCallDemo } from '../SlowCallDemo';
 
 export function HomePage() {
   const location = useSelfLocation();
@@ -24,6 +25,10 @@ export function HomePage() {
 
       <Section title="Back Button">
         <BackButtonDemo />
+      </Section>
+
+      <Section title="Slow Call">
+        <SlowCallDemo />
       </Section>
 
       <Section title="Self Location">

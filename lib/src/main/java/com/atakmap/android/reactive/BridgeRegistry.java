@@ -1,5 +1,7 @@
 package com.atakmap.android.reactive;
 
+import com.atakmap.android.reactive.bridge.AsyncMethod;
+
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -28,6 +30,8 @@ final class BridgeRegistry {
 
     /** JS name ("_" + name) to bridge, in registration order. */
     private final Map<String, Object> bridges = new LinkedHashMap<>();
+    /** JS name to the bridge's async methods, for the bridges that have any. */
+    private final Map<String, Map<String, AsyncMethod>> asyncMethods = new LinkedHashMap<>();
 
     /** The JS global a bridge registered under {@code name} is reachable as. */
     static String jsName(String name) {
@@ -68,7 +72,8 @@ final class BridgeRegistry {
      *
      * @return the JS name, {@code "_" + name}
      * @throws IllegalArgumentException if the bridge is null, the name is
-     *         invalid or reserved, or another bridge on this view already has it
+     *         invalid or reserved, another bridge on this view already has it, or
+     *         an {@link AsyncBridgeMethod} of the bridge breaks its rules
      */
     String add(String name, Object bridge) {
         if (bridge == null) {
@@ -89,7 +94,8 @@ final class BridgeRegistry {
      *
      * @return the JS name, {@code "_" + derived name}
      * @throws IllegalArgumentException if the bridge is null or anonymous, the
-     *         derived name is reserved, or another bridge on this view has it
+     *         derived name is reserved, another bridge on this view has it, or an
+     *         {@link AsyncBridgeMethod} of the bridge breaks its rules
      */
     String addDerived(Object bridge) {
         String name = derivedName(bridge);
@@ -116,6 +122,8 @@ final class BridgeRegistry {
                     + "; cannot also register " + bridge.getClass().getName()
                     + ". Give each bridge a distinct name with addBridge(String, Object).");
         }
+        Map<String, AsyncMethod> async = AsyncMethod.of(js, bridge);
+        if (!async.isEmpty()) asyncMethods.put(js, async);
         bridges.put(js, bridge);
         return js;
     }
@@ -123,5 +131,10 @@ final class BridgeRegistry {
     /** JS name to bridge, in registration order. Read-only view. */
     Map<String, Object> entries() {
         return Collections.unmodifiableMap(bridges);
+    }
+
+    /** The async methods registered so far, by JS name. A copy, safe to hand to another thread. */
+    Map<String, Map<String, AsyncMethod>> asyncMethods() {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(asyncMethods));
     }
 }

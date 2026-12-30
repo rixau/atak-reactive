@@ -61,7 +61,7 @@ npx @atak-reactive/cli dev serve     # tunnel + dev server, don't touch the APK
 | `dev serve` | no | yes | yes |
 | `vite` directly (in `web/`) | no | **no** | yes |
 
-Use `dev serve` to restart the dev server: `dev` removes the `adb reverse` tunnel when it exits, and running Vite by hand does not re-open it, so the device would have no route to the server.
+Use `dev serve` to restart the dev server: `dev` removes the `adb reverse` tunnel when it exits, and running Vite by hand does not re-open it, so the device would have no route to the server. In a debug build, an open panel shows "Dev server not running" while the server is down and loads the app by itself once it is back; release builds never contact the server.
 
 Use `dev install` when native code changed but a server is already running. Worth avoiding otherwise — **reinstalling a plugin APK resets ATAK's per-plugin "load" setting**, so you may need to re-enable the plugin in ATAK's Plugins manager afterwards.
 
@@ -77,6 +77,8 @@ devServerPort=5174
 ```
 
 `dev` and `serve` both read it, and use it for the Gradle build, the `adb reverse` tunnel, and Vite. Pass `--port <n>` to override for a single run. Changing the port requires `dev`, since it rebuilds the APK.
+
+Running `vite` directly uses the same port only if your Vite config has `strictPort` and `devServerPort` support. Running `init` again upgrades an older `web/vite.config.ts` template you haven't edited, saving it as `vite.config.ts.bak` unless that file already exists. It never replaces a config you've edited; if either setting is missing, it prints what to add.
 
 If the port is busy, the CLI stops before building and tells you — it will not silently move to another port or disturb another plugin's session.
 
@@ -188,15 +190,15 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `getPreference(key)` | Read an ATAK preference. |
 | `setPreference(key, value)` | Write an ATAK preference. |
 | `removePreference(key)` | Remove an ATAK preference. |
-| `setDropdownSize(width, height)` | Resize the dropdown panel. Width/height: `'third'`, `'half'`, or `'full'`. |
-| `getDropdownSize()` | Current dropdown dimensions as `{ width, height }` fractions. |
+| `setDropdownSize(width, height)` | Resize the dropdown panel. Width/height: `'third'`, `'half'`, or `'full'`. No-op in a `ReactiveWebView`. |
+| `getDropdownSize()` | Current dropdown dimensions as `{ width, height }` fractions. Always 0.5 x 1.0 in a `ReactiveWebView`. |
 | `setNavVisible(visible)` | Show or hide ATAK's nav buttons. |
 | `getNavVisible()` | Whether ATAK's nav buttons are visible. |
 | `closeDropdown()` | Close the dropdown panel. No-op in a `ReactiveWebView`. |
-| `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. |
-| `setItemMetaDouble(uid, key, value)` | Write double metadata. |
-| `setItemMetaBool(uid, key, value)` | Write boolean metadata. |
-| `getItemMeta(uid, key)` | Read metadata from any map item. |
+| `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. Queued: see [Writes are queued](#writes-are-queued). |
+| `setItemMetaDouble(uid, key, value)` | Write double metadata. Queued. |
+| `setItemMetaBool(uid, key, value)` | Write boolean metadata. Queued. |
+| `getItemMeta(uid, key)` | Read string metadata from any map item. The Java side throws for a value stored as a double or boolean ([#130](https://github.com/rixau/atak-reactive/issues/130)). |
 | `sendCot(event, dispatch)` | Send a CoT message. Dispatch: `'external'`, `'internal'`, or `'both'`. |
 | `sendCotToContacts(event, uids)` | Unicast CoT to specific contacts. |
 | `sendBroadcast(action, extras?)` | Send an ATAK internal broadcast. |
@@ -239,6 +241,51 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `removeGeofence(shapeUid)` | Remove a geofence from a shape. |
 | `dismissGeofenceAlert(fenceUid, itemUid)` | Dismiss a geofence alert. |
 | `on(event, fn)` / `off(event, fn)` | Low-level event subscribe/unsubscribe. |
+
+### Writes are queued
+
+Functions that change the map or ATAK's UI hand the work to ATAK's UI thread and return
+before it is done. A returned `true` means **accepted**: the item was found and the change
+was queued. It does not mean the change was applied. Reads don't wait for the queue, so
+reading straight after a write can return the old value:
+
+```ts
+setItemMeta(uid, 'status', 'complete'); // true: accepted
+getItemMeta(uid, 'status');             // may still be the old value
+```
+
+This is expected, not a bug in your plugin; [#13](https://github.com/rixau/atak-reactive/issues/13) tracks changing it. To see the applied
+value, read it again when the map item stream reports a change:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { getItemMeta, useMapItems } from '@atak-reactive/sdk';
+
+function ItemStatus({ uid }: { uid: string }) {
+  const items = useMapItems(); // a new array after every map item change
+  const [status, setStatus] = useState<string | null>(null);
+  useEffect(() => setStatus(getItemMeta(uid, 'status')), [items, uid]);
+  return <span>{status}</span>;
+}
+```
+
+Use `useMapItems()` for this, not `useMapItem(uid)`, which doesn't re-render when only
+metadata changed. An update can come from some other change, so check the value rather
+than assuming the first update is yours.
+
+| After | Read straight away | Applied value |
+|-------|--------------------|---------------|
+| Marker, shape and route changes | Can be the old state | `useMapItems()` |
+| `setNavVisible()` | `getNavVisible()` can be the old value | `useNavVisible()` |
+| `setDropdownSize()` | `getDropdownSize()` is the requested size (not in a `ReactiveWebView`, where the call does nothing) | `useDropdownSize()` |
+| `startNavigation()`, `stopNavigation()` | `getNavigationState()` can be the old state | `useNavigationState()` |
+| `panTo()` | `getMapCenter()` can be the old center | No event reports it |
+| `setPreference()`, `removePreference()` | `getPreference()` is the new value: these are not queued | |
+
+A new item is not on the map until its own add has run. `updateMarker()`, `updateShape()`,
+`updateRoute()` and the matching removes work straight after the add, but calls that look
+the item up on the map can fail until `useMapItems()` includes it: `setItemMeta()` returns
+`false`, and `createGeofence()` does nothing without reporting it.
 
 ### Reacting to radial menu buttons
 
@@ -314,6 +361,26 @@ ATAK needs the answer to a back press immediately, so the bridge cannot ask the 
 whether it handled it. Mounting a handler is the answer given ahead of time: keep it
 mounted (or `enabled`) only while there is something to go back from.
 
+**Quick presses.** Each press is one step back, however close together they are. State your
+handler sets is rendered before the next press is looked at (it runs inside React's
+`flushSync`, which is why `react-dom` is a peer dependency), and a press that arrives after
+the last handler has gone goes on to router history or closes the panel. In a
+`ReactiveWebView`, closing the panel is up to the host: see
+[`setOnBackPressUnused`](#embedded-views-reactivewebview). Two limits:
+
+- Anything the handler starts and leaves to finish later (`history.back()`, a router's
+  `navigate()`, `startTransition`) is not covered. The handler stays mounted until it lands,
+  and a second quick press runs it again. A view that is its own route needs no handler:
+  back already leaves it.
+- If the handler throws while it is still mounted, the press counts as not handled and takes
+  the next step back.
+
+**A page that hangs.** If a press gets no answer from the page for 3 seconds, the next press
+closes the panel. A page that was only slow still gets the presses made while it was busy.
+Reopening the panel after a real hang (an endless loop, say) may show a blank or frozen page
+until ATAK is restarted: the new page can share its WebView renderer process with the hung one,
+and the bridge does not kill that process because ATAK and other plugins may be using it too.
+
 ## Events
 
 | Event | Payload | Description |
@@ -328,7 +395,7 @@ mounted (or `enabled`) only while there is something to go back from.
 | `dropDownVisible` | `boolean` | Dropdown panel shown/hidden |
 | `dropDownClose` | `{}` | Dropdown panel closed |
 | `dropDownSizeChanged` | `{ width, height }` | Dropdown panel resized |
-| `backPressed` | `{}` | Android back pressed while a `useBackHandler` is mounted |
+| `backPressed` | `{ id }` | Android back pressed while a `useBackHandler` is mounted |
 | `navVisible` | `boolean` | ATAK nav buttons shown/hidden |
 | `preferenceChanged` | `{ key, value }` | Any ATAK preference changed. `value` is always a string (`"true"`, `"42"`, …) or `null` once removed |
 | `radialMenuChanged` | `{ open, item }` | Radial menu opened or closed on an item |
@@ -343,7 +410,7 @@ mounted (or `enabled`) only while there is something to go back from.
 Closing a panel does not unmount the page: its hooks stay mounted and their subscriptions stay registered. What stops is the native side. Whenever the panel's WebView leaves the window — the dropdown is closed, a retained dropdown is covered by another one, or ATAK parks an embedded `ReactiveWebView` — the bridge:
 
 - **drops every event** instead of queueing it. Nothing is held for the page and nothing is replayed when it comes back.
-- **pauses its producers**: the ATAK listeners behind map items, CoT, contacts, chat, intents and navigation state are unregistered, so a closed panel does no work.
+- **pauses its producers**: the ATAK listeners behind map items, CoT, contacts, chat, intents, navigation state and geofence alerts are unregistered, so a closed panel does no work.
 
 When the view is attached again, the producers the page still has subscribed restart and the page receives `bridgeResumed`. The built-in stores re-sync from current ATAK state rather than catching up on missed events:
 
@@ -357,6 +424,7 @@ When the view is attached again, the producers the page still has subscribed res
 | `useDropdownVisible()`, `useDropdownSize()` | The panel's current visibility and size are sent again. |
 | `useCotStream()`, `useCotEvent()` | Not re-synced: CoT received while detached is lost. Markers it created or moved still arrive through `useMapItems()`. |
 | `useIntent()`, `useIntentCallback()` | Not re-synced: broadcasts received while detached are lost, as they would be for a native panel whose receivers are unregistered on close. |
+| `useGeofenceAlerts()` | Not re-synced: alerts raised while detached are lost to the page. The ones it already collected are kept only while the page stays loaded: opening a `ReactiveDropDown` through its broadcast reloads the page, and the list starts empty again. ATAK still shows its own alert for each. |
 
 Other events (`mapClick`, `itemSelected`, `radialMenuChanged`, …) are also dropped while detached; re-read anything you cache from them on `bridgeResumed`. `useRadialMenu()` has no getter to re-read, so it keeps its last value until the next show/hide. Events a custom bridge sends with `view.emitToJs(...)` (see [Custom Bridges](#custom-bridges)) are dropped the same way; such a bridge can pause its own listeners with `addHostStateListener(...)` on the view's current emitter (`getEventEmitter()` / `getEmitter()`), registering again after a renderer-crash rebuild, which replaces the emitter. Receiving events while a panel is closed is not supported.
 
@@ -366,7 +434,7 @@ Every plugin has domain-specific data beyond markers and CoT. Custom bridges exp
 
 **Example: Platform Simulator** — a plugin that spawns simulated aircraft tracks with configurable orbits.
 
-Java side — expose your domain logic:
+Java side — expose your domain logic. A quick read is an ordinary `@JavascriptInterface` method; anything that can take a while is an `@AsyncBridgeMethod` (see [Slow methods](#slow-methods)):
 
 ```java
 public class PlatformSimBridge {
@@ -383,8 +451,9 @@ public class PlatformSimBridge {
         return simulator.getAllAsJson();
     }
 
-    @JavascriptInterface
-    public String startSimulation(String configJson) {
+    // Downloads terrain for the orbit first. Returns the new platform's UID.
+    @AsyncBridgeMethod(timeoutMillis = 60_000)
+    public String startSimulation(String configJson) throws IOException, JSONException {
         return simulator.start(new JSONObject(configJson));
     }
 
@@ -411,41 +480,94 @@ JS reaches it as `window._platformSim`: the name you pass, with a leading unders
 
 - **The name is explicit.** The old `addBridge(bridge)` named a bridge after its class, which ignores the package (`com.a.Bridge` and `com.b.Bridge` both became `_bridge`) and changes in release builds, where ProGuard renames the class and `_myBridge` turns into something like `_ck`. It still works but is deprecated.
 - **Names must be unique per view.** A generic name like `bridge` is easy to collide on, so pick something specific. Registering a name that another bridge on the same view already has throws `IllegalArgumentException`, as does `atak`, which is the built-in bridge. Names are letters, digits and underscores, starting with a letter.
-- **Add bridges before the page loads**, i.e. before the panel is first shown (or before the first `onResume()` of a `ReactiveWebView`). WebView only exposes a bridge to pages loaded after it was added, so a later `addBridge` takes effect on the next page load, not the current one.
+- **Add bridges before the page loads**, i.e. before the panel is first shown (or before the first `onResume()` of a `ReactiveWebView`). WebView only exposes a bridge to pages loaded after it was added, so a later `addBridge` takes effect on the next page load, not the current one. That goes for its async methods too.
 - **Emit through the view.** Hold the view as a `JsEventTarget` (both `ReactiveDropDown` and `ReactiveWebView` are one) and call `view.emitToJs(event, json)` rather than keeping a `BridgeEventEmitter`: the emitter is replaced when the WebView is rebuilt after a renderer crash, and events sent to the old one are lost.
 
-React side — same reactive pattern as built-in hooks:
+React side — write one typed file per bridge. It declares `window._platformSim`, does the JSON parsing, and exports plain typed functions:
+
+```ts
+// web/src/bridges/platformSim.ts
+import { on, off, type AsyncBridgeMethod, type AtakEventName } from '@atak-reactive/sdk';
+
+export interface SimPlatform {
+  uid: string;
+  callsign: string;
+  altitude: number;
+  speed: number;
+}
+
+export interface SimConfig {
+  lat: number;
+  lng: number;
+  altitude: number;
+  orbit: 'racetrack' | 'circle';
+  speed: number;
+}
+
+declare global {
+  interface Window {
+    _platformSim?: {
+      getActivePlatforms(): string;
+      startSimulation: AsyncBridgeMethod<[configJson: string]>;
+      stopSimulation(uid: string): void;
+    };
+  }
+}
+
+export function getPlatforms(): SimPlatform[] {
+  return JSON.parse(window._platformSim!.getActivePlatforms()) as SimPlatform[];
+}
+
+/** Resolves with the new platform's UID. */
+export function startSimulation(config: SimConfig): Promise<string> {
+  return window._platformSim!.startSimulation(JSON.stringify(config));
+}
+
+export function stopSimulation(uid: string): void {
+  window._platformSim!.stopSimulation(uid);
+}
+
+/** Returns the unsubscribe function. */
+export function onPlatformUpdated(fn: (p: SimPlatform) => void): () => void {
+  // on() is typed for the built-in events, so your own need a cast.
+  const event = 'platformUpdated' as AtakEventName;
+  on(event, fn as never);
+  return () => off(event, fn as never);
+}
+```
+
+Components import those functions, and never touch `window._platformSim` or JSON:
 
 ```tsx
-import { on, off } from '@atak-reactive/sdk';
+import { useEffect, useState } from 'react';
+import { getPlatforms, onPlatformUpdated, startSimulation, type SimPlatform } from './bridges/platformSim';
 
-function usePlatforms(): SimPlatform[] {
+function usePlatforms() {
   const [platforms, setPlatforms] = useState<SimPlatform[]>([]);
 
   useEffect(() => {
-    setPlatforms(JSON.parse(window._platformSim.getActivePlatforms()));
-    const handler = (p: SimPlatform) =>
-      setPlatforms(prev => prev.map(x => x.uid === p.uid ? p : x));
-    on('platformUpdated', handler);
-    return () => off('platformUpdated', handler);
+    setPlatforms(getPlatforms());
+    return onPlatformUpdated(p =>
+      setPlatforms(prev => [...prev.filter(x => x.uid !== p.uid), p]));
   }, []);
 
   return platforms;
 }
 
-function PlatformSimulator() {
+export function PlatformSimulator() {
   const platforms = usePlatforms();
+  const [error, setError] = useState('');
 
   const launch = () => {
-    window._platformSim.startSimulation(JSON.stringify({
-      lat: 38.89, lng: -77.03, altitude: 5000,
-      orbit: 'racetrack', speed: 120,
-    }));
+    setError('');
+    startSimulation({ lat: 38.89, lng: -77.03, altitude: 5000, orbit: 'racetrack', speed: 120 })
+      .catch((e: Error) => setError(e.message));
   };
 
   return (
     <div>
       <button onClick={launch}>Launch Platform</button>
+      {error && <p>{error}</p>}
       {platforms.map(p => (
         <div key={p.uid}>{p.callsign} — {p.altitude}ft — {p.speed}kts</div>
       ))}
@@ -455,6 +577,34 @@ function PlatformSimulator() {
 ```
 
 The simulation engine stays in Java. The config form and live status list are React. Simulated tracks also appear on the ATAK map as CoT items, visible via `useMapItems()`.
+
+### Slow methods
+
+A `@JavascriptInterface` method **blocks the page until it returns**: it can't draw, scroll, take taps or handle back, and `await` doesn't change that. Other panels stop too, because WebViews in one app share a renderer. So use one only for work that returns straight away, and mark anything that waits on the network, a large file or a lock with `@AsyncBridgeMethod` **instead**. The page's call returns a promise at once and the method runs on a background thread:
+
+```java
+@AsyncBridgeMethod(timeoutMillis = 60_000)  // default 30 s, at most 10 min
+public String load(String id) throws IOException {
+    HttpURLConnection c = (HttpURLConnection) new URL(BASE + id).openConnection();
+    c.setConnectTimeout(5_000);
+    c.setReadTimeout(20_000);
+    try (InputStream in = c.getInputStream()) {
+        return readText(in);
+    }
+}
+```
+
+- **Set the network's own timeouts**, as above. When `timeoutMillis` runs out the promise rejects and the thread is interrupted, but an interrupt doesn't stop a blocking socket read, so the thread stays busy until the read ends.
+- **Four calls run at a time**, across all of your plugin's panels. The rest wait, and the wait counts towards their timeout, so four stuck calls block every other one. A page can have 64 calls pending; past that, or once 256 are waiting for a thread, a call rejects at once.
+- **Calls can overlap.** They run on different threads and finish in any order, so guard state they share. ATAK's UI still has to be changed on the main thread.
+- **Arguments** are `String`, `boolean`, numbers and their boxes; **results** are those, `char` (a one-character string) or `void`. Pass anything else as JSON. `null` and `undefined` arrive as `null` for a `String` or a box. Fractions are cut off for integer types. The wrong number of arguments, an object, `NaN`, a missing number or one that doesn't fit rejects. Return a `long` that can exceed 2^53 as a `String`, or JavaScript rounds it.
+- **If the method throws**, the promise rejects with an `Error` whose message is the exception's `toString()`. The bridge logs the method and the exception's class, not its message. If the page doesn't catch the rejection, though, the message still reaches logcat through the page's console output.
+- **Results arrive while the panel is closed or covered**, unlike events. But a reload cancels the calls of the page before it, and so does opening a `ReactiveDropDown` through its broadcast, which reloads the page. Destroying the view cancels them too.
+- **The page needs the SDK**, which adds the promise functions when it is imported. If your bridge file imports only its types, add `import '@atak-reactive/sdk';`. In a browser there is no `window._platformSim` at all.
+- `addBridge` throws `IllegalArgumentException` if an async method also has `@JavascriptInterface` or shares its name with one that does, is overloaded, static or not public, is named `then` or `__proto__`, or uses other types. The mark isn't inherited: an override needs its own.
+- **Release builds** need a keep rule, because the page calls the method by name. The AAR brings it, so most plugins need nothing. If you compile the bridge source into your plugin instead, copy the `AsyncBridgeMethod` rules from [consumer-rules.pro](lib/consumer-rules.pro) into your `proguard-gradle.txt`. Don't run `init` for this: it replaces a source copy with the AAR, and deletes any edits you made to it.
+
+The example app's Home tab has a 5-second call to try: [ReportsBridge.java](example/app/src/main/java/dev/atakreactive/example/ReportsBridge.java), [reports.ts](example/web/src/bridges/reports.ts) and [SlowCallDemo.tsx](example/web/src/SlowCallDemo.tsx).
 
 ## Embedded Views (ReactiveWebView)
 
@@ -519,7 +669,7 @@ ReactiveWebView view = new ReactiveWebView(mapView, ctx, "web/index.html");
 view.addBridge("platformSim", new PlatformSimBridge(simulator, view));
 ```
 
-**Back button:** ATAK delivers back presses to your receiver, not the view. Hand them to the view so it can go back in router history or run a `useBackHandler`. It returns `false` when it has nowhere to go back to, or when it isn't on screen (a React tab that isn't selected), and ATAK then closes the panel:
+**Back button:** ATAK delivers back presses to your receiver, not the view. Hand them to the view so it can go back in router history or run a `useBackHandler`. It returns `false` when it has nowhere to go back to, when the page has stopped responding, or when it isn't on screen (a React tab that isn't selected), and ATAK then closes the panel:
 
 ```java
 @Override
@@ -528,7 +678,40 @@ protected boolean onBackButtonPressed() {
 }
 ```
 
+`handleBack()` has to answer before the page has seen the press, so it can return `true` for one the page then has no use for: the second of two quick presses, when the first closed the last `useBackHandler`. Say what to do with those when you create the view, or they are lost. It is usually what happens when `handleBack()` returns `false`:
+
+```java
+reactTab.setOnBackPressUnused(this::closeDropDown);
+```
+
 **Lifecycle:** Call `onResume()` when the view becomes visible, `onPause()` when hidden, and `destroy()` once you are done with the view — from `onDropDownClose()` if you rebuild it on each open (as above), otherwise from `disposeImpl()`. Teardown is yours to drive: detaching the view only pauses it and unhooks its listeners, because ATAK detaches and re-attaches a retained panel's view on its own, and the view restores itself when it comes back — events are dropped while it is detached and the stores re-sync on reattach (see [While a panel is closed or detached](#while-a-panel-is-closed-or-detached)). `useDropdownSize()` and `useDropdownVisible()` return defaults in embedded views — they only update inside `ReactiveDropDown`.
+
+## Links and Other Sites
+
+Every page and iframe in a panel's WebView can call the bridge (`window._atak` and your custom bridges), whatever site it came from. So in a release build a panel only loads your plugin's own pages, in both `ReactiveDropDown` and `ReactiveWebView`:
+
+- **Links to other sites:** when the user taps an `http`, `https`, `mailto` or `tel` link, it opens in another app and the panel stays as it was. Without a recent tap (the last few seconds), or for any other scheme, nothing happens and logcat has a warning.
+- **Iframes and forms:** an iframe from another site, or a form that submits to one, is blocked. A plain link inside an iframe is blocked too; give it `target="_blank"` to open it in another app.
+- **Requests are not restricted:** `fetch`, images, scripts, styles, map tiles and WebSockets to other sites work as before.
+
+On Android 5 and 6, WebView doesn't say whether the user tapped, so links to other sites are blocked there rather than opened.
+
+To load another site in the panel, allow its origin right after creating the view:
+
+```java
+ReactiveDropDown screen = new ReactiveDropDown(mapView, ctx, "web/index.html")
+        .setAllowedOrigins("https://maps.example.com");
+```
+
+**Every page and iframe from an allowed origin can call the bridge**, just as your own pages can: it can read positions, send CoT and use your custom bridges, async methods included. It can also redirect an iframe or a form to a further site, which the panel can't always stop. Only allow sites you trust with that. `setAllowedOrigins("*")` turns the lock off and gives the bridge to anything that loads.
+
+An origin is `http` or `https`, a host and an optional port, with nothing after it. Anything else throws `IllegalArgumentException`, as do wildcards, IPv6 addresses and hosts with an underscore. Call it before the dropdown is first shown, or before the first `onResume()` of a `ReactiveWebView`; once the page has loaded it throws `IllegalStateException`.
+
+**Your own iframes:** `srcdoc`, `data:` and `blob:` iframes still load, because your page wrote what's in them. They can call the bridge too, and `sandbox` doesn't change that. Don't put HTML you didn't write in one unless it's sandboxed without `allow-scripts`.
+
+**Debug builds** block nothing, but log a warning for whatever a release build would block or open elsewhere. Look for `A release build would` in logcat. One case gives no warning: `<form action="javascript:...">` works in a debug build but is blocked in a release build, so handle the form's `submit` event instead.
+
+**Upgrading to 0.7.0:** if a panel shows iframes from other sites, or navigates to one, add their origins with `setAllowedOrigins`, or they stop loading in release builds. If your page sets its own `Content-Security-Policy`, both apply: an origin in its `frame-src` or `form-action` needs `setAllowedOrigins` as well.
 
 ## Page Background
 
@@ -567,7 +750,10 @@ One Java relay per domain, one JS store, N hooks. Debouncing on the Java side, f
 
 ```bash
 # Unit tests (headless, no emulator needed)
-cd sdk && npm test          # 153 tests via vitest
+cd sdk && npm test          # vitest
+
+# Scaffold a new project from this checkout and build it (after npm ci in cli/ and sdk/)
+./scripts/check-scaffold-build.sh
 
 # Integration smoke test (emulator)
 # Open plugin in ATAK → tap Test tab

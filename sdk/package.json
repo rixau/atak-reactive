@@ -1,6 +1,6 @@
 {
   "name": "@atak-reactive/sdk",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "TypeScript SDK and React hooks for building ATAK (Android Team Awareness Kit) plugin UIs with a typed WebView bridge to the ATAK map engine.",
   "keywords": [
     "atak",
@@ -42,7 +42,8 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "react": ">=18.0.0"
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.2",

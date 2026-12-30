@@ -200,6 +200,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
 
+      # Deliberately without maven-central-mirror.init.gradle: this job holds the
+      # signing key and the Sonatype login, and nothing verifies dependencies, so
+      # it does not trust the unofficial mirror. A 429 here fails before the
+      # upload, and the job can be re-run (#116).
       - name: Build and publish to Maven Central
         run: |
           cd lib

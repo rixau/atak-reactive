@@ -2,6 +2,7 @@ package dev.atakreactive.example;
 
 import android.webkit.JavascriptInterface;
 
+import com.atakmap.android.reactive.AsyncBridgeMethod;
 import com.atakmap.android.reactive.JsEventTarget;
 
 import org.json.JSONException;
@@ -21,6 +22,7 @@ public class ExampleBridge {
     public static final String PING_EVENT = "exampleBridgePing";
 
     private final JsEventTarget view;
+    private final OtherSite otherSite = new OtherSite();
 
     public ExampleBridge(JsEventTarget view) {
         this.view = view;
@@ -48,5 +50,38 @@ public class ExampleBridge {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // For the async method checks (web/src/pages/asyncBridge.ts).
+
+    @AsyncBridgeMethod
+    public String join(String text, int whole, double part, Boolean flag) {
+        return text + "|" + whole + "|" + part + "|" + flag;
+    }
+
+    @AsyncBridgeMethod
+    public void fail(String message) {
+        throw new IllegalStateException(message);
+    }
+
+    @AsyncBridgeMethod(timeoutMillis = 300)
+    public void tooSlow() throws InterruptedException {
+        Thread.sleep(10_000);
+    }
+
+    /** Starts {@link OtherSite} for the navigation lock tests and returns its port. */
+    @JavascriptInterface
+    public int startOtherSite() {
+        return otherSite.start();
+    }
+
+    @JavascriptInterface
+    public String otherSiteHits() {
+        return otherSite.hits();
+    }
+
+    @JavascriptInterface
+    public void stopOtherSite() {
+        otherSite.stop();
     }
 }

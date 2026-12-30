@@ -64,6 +64,29 @@ jobs:
         timeout-minutes: 2
         run: ./scripts/check-gradle-cache.sh
 
+  # What a new user gets: packs the CLI and SDK from this checkout, scaffolds a
+  # project outside the repo and runs its own `npm run build`. example/web has
+  # files of its own, so it can build while the template does not (#132). Needs
+  # no secret, so fork PRs run it too.
+  scaffold-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            cli/package-lock.json
+            sdk/package-lock.json
+      - name: Install CLI and SDK dependencies
+        run: |
+          npm ci --prefix cli
+          npm ci --prefix sdk
+      - name: Build a freshly scaffolded project
+        run: ./scripts/check-scaffold-build.sh
+
   lib-compile:
     runs-on: ubuntu-latest
     # The ATAK SDK jar is private and must not be visible to code we have not
@@ -106,6 +129,7 @@ jobs:
         run: |
           cd lib
           ./gradlew :bridge:assembleRelease \
+            --init-script ../scripts/maven-central-mirror.init.gradle \
             -PatakSdkPath=sdks/${{ matrix.atak-version }}/main.jar \
             -PatakVersion=${{ matrix.atak-version }}
 
@@ -154,10 +178,15 @@ jobs:
         run: ./scripts/download-sdk.sh 5.6.0
         env:
           GH_TOKEN: ${{ secrets.CI_SDK_TOKEN }}
+      # Here because this job has Gradle set up; it needs no SDK files.
+      - name: The Maven Central mirror script redirects
+        timeout-minutes: 5
+        run: ./scripts/check-maven-mirror.sh
       - name: Unit-test bridge
         run: |
           cd lib
           ./gradlew :bridge:testReleaseUnitTest \
+            --init-script ../scripts/maven-central-mirror.init.gradle \
             -PatakSdkPath=sdks/5.6.0/main.jar \
             -PatakVersion=5.6.0
 

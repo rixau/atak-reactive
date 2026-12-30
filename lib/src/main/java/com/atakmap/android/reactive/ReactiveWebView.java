@@ -5,15 +5,14 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.view.View;
 import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 import androidx.annotation.RequiresApi;
@@ -56,12 +55,13 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
     private final String assetPath;
     private final String prodUrl;
     private final String devUrl;
-    private final String devHost;
-    private final int devPort;
     private final boolean devMode;
+    /** Finds and reconnects to the dev server; null outside dev mode. */
+    private final DevServerConnection devServer;
+    /** Keeps other sites, which could call the bridge, out of the WebView. */
+    private final NavigationLock navigationLock;
 
     private WebView webView;
-    private WebViewAssetLoader assetLoader;
     private AtakBridge bridge;
     /** Volatile so {@link #emitToJs} can read it from any thread. */
     private volatile BridgeEventEmitter eventEmitter;
@@ -84,6 +84,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      * stays on about:blank — see the mapView.post(...) block in the constructor.
      */
     private boolean pendingResume = false;
+    /** The host's action for a back press the page turned out not to use. UI thread. */
+    private Runnable backPressUnusedAction;
     /**
      * The host's last onResume()/onPause() intent, replayed after ATAK detaches and
      * re-attaches this view behind the host's back. See onAttachedToWindow().
@@ -116,9 +118,14 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         this.assetPath = assetPath;
         this.prodUrl = ASSET_BASE + assetPath;
         this.devMode = devMode;
-        this.devHost = resolveDevHost(pluginContext);
-        this.devPort = resolveDevPort(pluginContext);
+        String devHost = resolveDevHost(pluginContext);
+        int devPort = resolveDevPort(pluginContext);
         this.devUrl = "http://" + devHost + ":" + devPort;
+        this.devServer = devMode
+                ? new DevServerConnection(new DevServerHost(), devHost, devPort) : null;
+        this.navigationLock = new NavigationLock(
+                LockedWebViewClient.host(TAG, mapView.getContext()),
+                devMode ? devUrl : prodUrl, devMode);
 
         // Painted from the first frame, before the WebView exists, so the view
         // never shows white. The WebView itself is transparent; see createWebView().
@@ -141,7 +148,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        assetLoader = new WebViewAssetLoader.Builder()
+        WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/",
                         new WebViewAssetLoader.AssetsPathHandler(getContext()))
                 .build();
@@ -157,6 +164,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         appPageLoaded = false;
         eventEmitter = new BridgeEventEmitter(webView);
         bridge = new AtakBridge(mapView, eventEmitter);
+        bridge.setAsyncMethods(customBridges.asyncMethods());
+        bridge.setOnBackPressUnused(this::onBackPressUnused);
         // No setDropDown() — dropdown sizing hooks and closeDropdown() will
         // no-op/return defaults
         webView.addJavascriptInterface(bridge, "_atak");
@@ -169,7 +178,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
             Log.d(TAG, "Registered bridge: " + extra.getKey());
         }
 
-        webView.setWebViewClient(new EmbeddedWebViewClient());
+        webView.setWebViewClient(new EmbeddedWebViewClient(assetLoader));
         webView.setWebChromeClient(new EmbeddedWebChromeClient());
         webView.loadUrl("about:blank");
 
@@ -198,7 +207,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
                 + " — rebuilding the WebView");
         if (destroyed) return;
 
-        stopDevRetry();
+        if (devServer != null) devServer.reset();
         WebView dead = webView;
         BridgeEventEmitter oldEmitter = eventEmitter;
         AtakBridge oldBridge = bridge;
@@ -207,7 +216,6 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         bridge = null;
         loaded = false;
         appPageLoaded = false;
-        devErrorShowing = false;
 
         stopPreferenceListener();
         if (oldEmitter != null) {
@@ -242,13 +250,43 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      * @param name   letters, digits and underscores, starting with a letter.
      *               Must not be {@code "atak"}, which is the built-in bridge, or
      *               a name already used by another bridge on this view.
-     * @param bridge object with @JavascriptInterface methods
+     * @param bridge object with @JavascriptInterface or {@link AsyncBridgeMethod} methods
      * @return this, for chaining
      * @throws IllegalArgumentException if the name is invalid, reserved or
-     *         already taken, or the bridge is null
+     *         already taken, the bridge is null, or one of its
+     *         {@link AsyncBridgeMethod}s breaks the rules given there
      */
     public ReactiveWebView addBridge(String name, Object bridge) {
         register(name, bridge);
+        return this;
+    }
+
+    /**
+     * Let pages from other sites load in this view, as the main page and in iframes.
+     * Without this, a release build only loads the plugin's own pages: links to other
+     * sites open in another app, and their iframes are blocked. Requests such as
+     * fetch, images and map tiles are not affected and need no entry here.
+     *
+     * <b>Every page and iframe from an allowed origin can call the bridge</b>, both
+     * {@code window._atak} and your custom bridges, just as your own pages can. Only
+     * allow sites you trust with that.
+     *
+     * Call on the UI thread, right after construction and before the first {@link #onResume()}:
+     * the origins are fixed once the page has loaded. Calling it again before then
+     * replaces the list.
+     *
+     * Debug builds block nothing, but log a warning for what a release build would.
+     *
+     * @param origins scheme, host and port with nothing after them, such as
+     *                {@code "https://maps.example.com"} or
+     *                {@code "http://10.0.0.5:8080"}, or {@code "*"} to allow every
+     *                site and turn the lock off
+     * @return this, for chaining
+     * @throws IllegalArgumentException if a value is not an origin
+     * @throws IllegalStateException if the page has already been loaded
+     */
+    public ReactiveWebView setAllowedOrigins(String... origins) {
+        navigationLock.setAllowedOrigins(appPageLoaded, origins);
         return this;
     }
 
@@ -291,10 +329,10 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      *             same simple name collide, and it is NOT stable under
      *             minification: in a release build the class is renamed and so
      *             is the JS global. Use {@link #addBridge(String, Object)}.
-     * @param bridge object with @JavascriptInterface methods
+     * @param bridge object with @JavascriptInterface or {@link AsyncBridgeMethod} methods
      * @return this, for chaining
      * @throws IllegalArgumentException if the derived name is reserved or
-     *         already taken
+     *         already taken, or an {@link AsyncBridgeMethod} breaks its rules
      */
     @Deprecated
     public ReactiveWebView addBridge(Object bridge) {
@@ -316,6 +354,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         // pages loaded from now on.
         if (webView != null && !destroyed) {
             webView.addJavascriptInterface(bridge, jsName);
+            this.bridge.setAsyncMethods(customBridges.asyncMethods());
             Log.d(TAG, "Registered bridge: " + jsName);
             if (appPageLoaded) {
                 Log.w(TAG, "Bridge " + jsName + " was added after the page loaded; JS will "
@@ -363,9 +402,9 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         if (!loaded) {
             loaded = true;
             loadContent();
-        } else if (devErrorShowing) {
-            // onPause() stopped the poller and the error screen is still up.
-            startDevRetry();
+        } else if (devServer != null) {
+            // onPause() stopped the checks; the error screen may still be up.
+            devServer.resume();
         }
 
         if (webView != null) {
@@ -391,7 +430,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      * a detach does not suppress the resume when the view comes back.
      */
     private void pauseWebView() {
-        stopDevRetry();
+        if (devServer != null) devServer.pause();
         // Cancel a resume that is still queued behind createWebView(). Leaving it set
         // would let the deferred init replay it, reviving a view the host had already
         // paused — and setting hostResumed with it, so every later re-attach would
@@ -409,7 +448,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      * Safe to call multiple times (subsequent calls are no-ops).
      */
     public void destroy() {
-        stopDevRetry();
+        if (devServer != null) devServer.reset();
         if (destroyed) return;
         destroyed = true;
 
@@ -442,12 +481,47 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      *   }
      * </pre>
      *
-     * @return true if the page used the press; false when it has nowhere left to go
-     *         back to, so the host can go back itself or let ATAK close the panel
+     * A press goes to the page's useBackHandler before the page can say whether
+     * the handler is still there, so true can turn out to be wrong. Set
+     * {@link #setOnBackPressUnused} as well, or such a press is lost.
+     *
+     * @return true if the press was taken; false when there is nowhere left to go
+     *         back to or the page has stopped responding, so the host can go back
+     *         itself or let ATAK close the panel
      */
     public boolean handleBack() {
         if (destroyed || !isShown()) return false;
-        return BackPress.handle(webView, bridge, eventEmitter, prodUrl, devUrl);
+        return BackPress.handle(webView, bridge, eventEmitter);
+    }
+
+    /**
+     * Set what to do with a back press that {@link #handleBack()} returned true
+     * for, but that the page then had no use for and that has no router history to
+     * go back in. It happens when back is pressed twice quickly and the first press
+     * closes the page's last useBackHandler. Do what happens when handleBack()
+     * returns false: usually {@code view.setOnBackPressUnused(this::closeDropDown)}
+     * in the host receiver.
+     *
+     * Runs on the UI thread, at most once per press, and never once the view has
+     * been hidden, detached or destroyed since the press.
+     *
+     * @param action the action, or null for none
+     * @return this, for chaining
+     */
+    public ReactiveWebView setOnBackPressUnused(Runnable action) {
+        backPressUnusedAction = action;
+        return this;
+    }
+
+    private void onBackPressUnused() {
+        if (destroyed || webView == null || !isShown()) return;
+        if (BackPress.goBack(webView)) return;
+        if (backPressUnusedAction != null) {
+            backPressUnusedAction.run();
+        } else {
+            Log.w(TAG, "Back press lost: the page did not use it and the host has not "
+                    + "called setOnBackPressUnused()");
+        }
     }
 
     /**
@@ -499,6 +573,19 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
     }
 
     /**
+     * A back press the page has not answered is dropped once this view is hidden,
+     * by the host or along with a parent (a tab switch): the answer must not go
+     * back or close anything when the view is shown again.
+     */
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE && bridge != null) {
+            bridge.getBackPresses().clear();
+        }
+    }
+
+    /**
      * Deliberately not destroy(). Tearing the WebView down here left a retained panel
      * blank for the rest of the session: the child view was gone and the `destroyed`
      * flag turned every later onResume() into a no-op, so all that came back was this
@@ -529,27 +616,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
 
     private void loadContent() {
         if (devMode) {
-            webView.loadUrl(LOADING_HTML);
-
-            new Thread(() -> {
-                boolean reachable = isDevServerReachable();
-                webView.post(() -> {
-                    if (destroyed) return;
-                    if (reachable) {
-                        Log.d(TAG, "Dev server reachable, loading from " + devUrl);
-                        stopDevRetry();
-                        devErrorShowing = false;
-                        clearHistoryOnLoad = true;
-                        appPageLoaded = true;
-                        webView.loadUrl(devUrlForAsset());
-                    } else {
-                        Log.w(TAG, "Dev server not running — run: npx @atak-reactive/cli dev");
-                        devErrorShowing = true;
-                        webView.loadUrl(devServerErrorHtml());
-                        startDevRetry();
-                    }
-                });
-            }).start();
+            devServer.open();
         } else {
             clearHistoryOnLoad = true;
             appPageLoaded = true;
@@ -672,146 +739,54 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         }
     }
 
-// ---- dev-only: reconnect when the dev server comes back ----
-    // The dev URL is otherwise loaded once, when the panel opens, so restarting the
-    // server (or restoring a dropped adb tunnel) does nothing until the panel is
-    // closed and reopened. Poll while the error screen is showing.
-    /**
-     * True while the "dev server not running" screen is up. onResume() needs this to
-     * decide whether to restart the poller; loadContent() won't, once `loaded` is set.
-     */
-    private boolean devErrorShowing;
-
-    private volatile boolean devRetryRunning;
-
-    /**
-     * Cancellation token. devRetryRunning cannot serve as one: the poller clears it
-     * itself on success. Bumped by every start and stop, main thread only.
-     */
-    private volatile int devRetryGeneration;
-
-    /**
-     * Never runs outside dev mode: guarded here, and both callers already sit inside
-     * `if (devMode)` blocks. A polling thread in a release build would be a leak.
-     */
-    private void startDevRetry() {
-        if (!devMode || devRetryRunning) return;
-        devRetryRunning = true;
-        final int generation = ++devRetryGeneration;
-        Thread t = new Thread(() -> {
-            while (devRetryRunning && generation == devRetryGeneration) {
-                try {
-                    Thread.sleep(2000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                if (!devRetryRunning || generation != devRetryGeneration) return;
-                if (isDevServerReachable()) {
-                    devRetryRunning = false;
-                    final WebView wv = webView;
-                    if (wv != null) {
-                        wv.post(() -> {
-                            // onPause() or destroy() can land between the probe and
-                            // this dispatch; loading a destroyed WebView crashes.
-                            if (destroyed || generation != devRetryGeneration) return;
-                            // devUrlForAsset, not devUrl, so the hash route survives.
-                            String url = devUrlForAsset();
-                            Log.d(TAG, "Dev server came back — reloading " + url);
-                            clearHistoryOnLoad = true;
-                            appPageLoaded = true;
-                            wv.loadUrl(url);
-                        });
-                    }
-                    return;
-                }
-            }
-        }, "atak-reactive-dev-retry");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private void stopDevRetry() {
-        devRetryRunning = false;
-        devRetryGeneration++;
-    }
-
     /** Dev URL including the hash fragment, for route-based multi-view setups. */
     private String devUrlForAsset() {
         int hashIndex = assetPath.indexOf('#');
         return hashIndex >= 0 ? devUrl + "/" + assetPath.substring(hashIndex) : devUrl;
     }
 
-    private boolean isDevServerReachable() {
-        try {
-            java.net.Socket socket = new java.net.Socket();
-            socket.connect(new java.net.InetSocketAddress(devHost, devPort), 500);
-            socket.close();
-            return true;
-        } catch (Exception e) {
-            return false;
+    /** Debug builds only: the dev server's side of what this view shows. */
+    private class DevServerHost implements DevServerConnection.Host {
+        @Override
+        public void loadPlaceholder(String url) {
+            if (webView != null && !destroyed) webView.loadUrl(url);
+        }
+
+        @Override
+        public void loadApp() {
+            if (webView == null || destroyed) return;
+            clearHistoryOnLoad = true;
+            appPageLoaded = true;
+            webView.loadUrl(devUrlForAsset());
+        }
+
+        @Override
+        public void post(Runnable task, long delayMs) {
+            WebView wv = webView;
+            if (wv != null) wv.postDelayed(task, delayMs);
+        }
+
+        @Override
+        public void log(String message) {
+            Log.d(TAG, message);
+        }
+
+        @Override
+        public void warn(String message) {
+            Log.w(TAG, message);
         }
     }
 
-    // The dev pages leave the body transparent rather than naming a colour: the
-    // WebView is transparent too, so they sit on the configured page background,
-    // whether that is a colour or a drawable the page cannot reproduce.
-    private static final String LOADING_HTML =
-            "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:transparent;display:flex;" +
-            "flex-direction:column;align-items:center;justify-content:center;" +
-            "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
-            "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
-            "opacity:0.5;margin-bottom:22px'>atak-reactive dev</div>" +
-            "<div style='font-size:14px'>Connecting to dev server...</div>" +
-            "</body></html>";
-
-    private static final String DEV_SERVER_ERROR_TEMPLATE =
-            "data:text/html;charset=utf-8," +
-            "<html><body style='margin:0;background:transparent;display:flex;" +
-            "flex-direction:column;align-items:center;justify-content:center;" +
-            "height:100vh;font-family:sans-serif;color:%238d99ae'>" +
-            "<div style='font-size:13px;letter-spacing:1px;text-transform:uppercase;" +
-            "opacity:0.5;margin-bottom:22px'>atak-reactive dev</div>" +
-            "<div style='font-size:14px;color:%23f87171'>Dev server not running</div>" +
-            "<div style='font-size:13px;margin-top:7px;font-family:monospace;opacity:0.85'>ADDR</div>" +
-            "<div style='font-size:12px;margin-top:24px;opacity:0.7'>Run: npx @atak-reactive/cli dev</div>" +
-            "</body></html>";
-
-    /**
-     * Show the address that was actually tried. Host and port are both resolved at
-     * build time, so when either is wrong the screen otherwise reads as "the server
-     * is down" when the plugin was really looking somewhere else.
-     */
-    private String devServerErrorHtml() {
-        return DEV_SERVER_ERROR_TEMPLATE.replace("ADDR", devUrl);
-    }
-
-    private class EmbeddedWebViewClient extends WebViewClient {
-        private boolean devFallbackTriggered = false;
-
-        @Override
-        public WebResourceResponse shouldInterceptRequest(WebView view,
-                WebResourceRequest request) {
-            if (assetLoader != null) {
-                WebResourceResponse response = assetLoader
-                        .shouldInterceptRequest(request.getUrl());
-                if (response != null) {
-                    return response;
-                }
-            }
-            return super.shouldInterceptRequest(view, request);
+    private class EmbeddedWebViewClient extends LockedWebViewClient {
+        EmbeddedWebViewClient(WebViewAssetLoader assetLoader) {
+            super(navigationLock, assetLoader);
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request,
                 WebResourceError error) {
-            if (devMode && !devFallbackTriggered && request.isForMainFrame()) {
-                devFallbackTriggered = true;
-                devErrorShowing = true;
-                Log.w(TAG, "Dev server connection lost");
-                view.loadUrl(devServerErrorHtml());
-                startDevRetry();
+            if (devServer != null && request.isForMainFrame()) {
+                devServer.onLoadFailed();
                 return;
             }
             super.onReceivedError(view, request, error);
@@ -820,6 +795,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             Log.d(TAG, "Loading: " + url);
+            // The page they were sent to is gone.
+            if (bridge != null) bridge.getBackPresses().clear();
             super.onPageStarted(view, url, favicon);
         }
 
@@ -841,10 +818,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         @Override
         public void onPageFinished(WebView view, String url) {
             Log.d(TAG, "Loaded: " + url);
-            if (url.equals(prodUrl) || url.startsWith(devUrl)) {
-                devFallbackTriggered = false;
-                devErrorShowing = false;
-            }
+            if (devServer != null) devServer.onPageFinished(url);
             super.onPageFinished(view, url);
         }
 

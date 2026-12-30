@@ -1,5 +1,7 @@
 package com.atakmap.android.reactive.bridge;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.JavascriptInterface;
 
 import com.atakmap.android.maps.MapGroup;
@@ -24,6 +26,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public class AtakBridge {
@@ -43,6 +46,9 @@ public class AtakBridge {
     private final ContactBridge contactBridge;
     private final ChatBridge chatBridge;
     private final GeofenceBridge geofenceBridge;
+    private final BackPressTracker backPresses = new BackPressTracker();
+    private volatile Runnable onBackPressUnused;
+    private final AsyncCalls asyncCalls;
     private ReactiveDropDown dropDown;
 
     /**
@@ -53,6 +59,8 @@ public class AtakBridge {
     private boolean paused = false;
     private boolean disposed = false;
     private final BridgeEventEmitter.HostStateListener hostStateListener = attached -> {
+        // A press belongs to the panel as it was when back was pressed.
+        backPresses.clear();
         if (attached) {
             resume();
         } else {
@@ -74,6 +82,7 @@ public class AtakBridge {
         this.contactBridge = new ContactBridge(emitter);
         this.chatBridge = new ChatBridge(mapView, emitter);
         this.geofenceBridge = new GeofenceBridge(mapView, emitter);
+        this.asyncCalls = new AsyncCalls(new AsyncCallsHost(emitter));
 
         // Paused exactly while the WebView is off-window. A new WebView starts
         // out detached, so the bridge starts paused and the first attach is a
@@ -85,6 +94,7 @@ public class AtakBridge {
             pause();
         }
         this.navigationRelay.start();
+        this.geofenceBridge.start();
 
         // Name the loaded bridge and where its class came from. An APK can contain
         // two copies of these classes (an AAR plus a source build); in debug the
@@ -233,6 +243,64 @@ public class AtakBridge {
         }
     }
 
+    // --- Async custom bridge methods ---
+
+    /** The custom bridges' async methods, by JS name. The page sees them from its next load. */
+    public void setAsyncMethods(Map<String, Map<String, AsyncMethod>> methods) {
+        asyncCalls.setMethods(methods);
+    }
+
+    /**
+     * Internal, for the SDK. A page has loaded: cancels the calls of the one before it.
+     *
+     * @return JSON: the names of the async methods, by bridge ({@code {"_store":["load"]}})
+     */
+    @JavascriptInterface
+    public String startAsyncPage(String token) {
+        return asyncCalls.startPage(token);
+    }
+
+    /**
+     * Internal, for the SDK. Starts a call, settled through {@code window.__atakAsync}.
+     *
+     * @param argsJson a JSON array
+     * @return "" if it was started, else why not
+     */
+    @JavascriptInterface
+    public String callAsync(String token, int id, String bridge, String method, String argsJson) {
+        return asyncCalls.call(token, id, bridge, method, argsJson);
+    }
+
+    private static final class AsyncCallsHost implements AsyncCalls.Host {
+        /** Not View.post(), which holds everything back while the WebView is detached. */
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private final BridgeEventEmitter emitter;
+
+        AsyncCallsHost(BridgeEventEmitter emitter) {
+            this.emitter = emitter;
+        }
+
+        @Override
+        public void post(Runnable task, long delayMs) {
+            main.postDelayed(task, delayMs);
+        }
+
+        @Override
+        public void cancel(Runnable task) {
+            main.removeCallbacks(task);
+        }
+
+        @Override
+        public void evaluate(String script) {
+            emitter.evaluate(script);
+        }
+
+        @Override
+        public void warn(String message) {
+            Log.w(TAG, message);
+        }
+    }
+
     // --- Dropdown sizing ---
 
     public void setDropDown(ReactiveDropDown dropDown) {
@@ -285,7 +353,8 @@ public class AtakBridge {
     /**
      * True while the page has at least one useBackHandler mounted. Written from the
      * JavaBridge thread, read on the UI thread when ATAK delivers a back press:
-     * that call must answer immediately, so it cannot ask the page and wait.
+     * that call must answer immediately, so it cannot ask the page and wait. The
+     * page says afterwards whether it used the press; see BackPressTracker.
      */
     private volatile boolean backHandlerEnabled = false;
 
@@ -296,6 +365,38 @@ public class AtakBridge {
 
     public boolean isBackHandlerEnabled() {
         return backHandlerEnabled;
+    }
+
+    /**
+     * Called once by each page as its SDK loads: it will answer every
+     * {@code backPressed} that has an {@code id}. An older SDK never calls this,
+     * and its silence is not taken for a hang.
+     */
+    @JavascriptInterface
+    public void enableBackPressAnswers() {
+        backPresses.pageDeclared();
+    }
+
+    /** Whether the page used the back press with this ID. */
+    @JavascriptInterface
+    public void answerBackPress(int id, boolean handled) {
+        if (!backPresses.answer(id, handled)) return;
+        mapView.post(() -> {
+            Runnable action = onBackPressUnused;
+            if (backPresses.takeUnused(id) && action != null) action.run();
+        });
+    }
+
+    /**
+     * What to do, on the UI thread, with a back press that was sent to the page
+     * and that the page turned out to have no use for. Set by the hosting view.
+     */
+    public void setOnBackPressUnused(Runnable action) {
+        onBackPressUnused = action;
+    }
+
+    public BackPressTracker getBackPresses() {
+        return backPresses;
     }
 
     // --- Nav visibility ---
@@ -905,6 +1006,7 @@ public class AtakBridge {
             chatBridge.pause();
             intentBridge.pause();
             navigationRelay.pause();
+            geofenceBridge.pause();
         }
         Log.d(TAG, "Producers paused (host detached)");
     }
@@ -928,6 +1030,7 @@ public class AtakBridge {
             chatBridge.resume();
             intentBridge.resume();
             navigationRelay.resume();
+            geofenceBridge.resume();
         }
         Log.d(TAG, "Producers resumed (host attached)");
         emitter.emit("bridgeResumed", "{}");
@@ -945,13 +1048,15 @@ public class AtakBridge {
             disposed = true;
         }
         emitter.removeHostStateListener(hostStateListener);
+        backPresses.clear();
+        asyncCalls.dispose();
         markerManager.removeAll();
         shapeManager.removeAll();
         routeManager.removeAll();
         navigationRelay.dispose();
         contactBridge.dispose();
         chatBridge.dispose();
-        geofenceBridge.stop();
+        geofenceBridge.dispose();
         relay.dispose();
         cotBridge.dispose();
         intentBridge.dispose();

@@ -45,12 +45,14 @@ import {
   getChatHistory,
   getConversations,
   openConversation,
-  createGeofence,
-  removeGeofence,
 } from '@atak-reactive/sdk';
 import { on, off } from '@atak-reactive/sdk';
 import { runPreferenceTypeTests } from './preferenceTypes';
 import { runCustomBridgeTests } from './customBridge';
+import { runAsyncBridgeTests } from './asyncBridge';
+import { runGeofenceTests } from './geofence';
+import { isBundledPage, runNavLockTests } from './navLock';
+import { runBackPressTests } from './backPress';
 import { reportLines, summarize, type Phase } from './testPlan';
 
 interface TestResult {
@@ -78,14 +80,19 @@ export function IntegrationTestPage() {
   void trackedContact; // used to verify hook doesn't crash
   const chatMessages = useChat('__test_integration__');
   const geofenceAlerts = useGeofenceAlerts();
+  // The geofence tests run across renders, so they read the hooks through refs.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const alertsRef = useRef(geofenceAlerts);
+  alertsRef.current = geofenceAlerts;
   const [results, setResults] = useState<(TestResult & { phase: Phase })[]>([]);
   const testMarkerUid = useRef<string | null>(null);
   const testShapeUid = useRef<string | null>(null);
   const testCircleUid = useRef<string | null>(null);
   const testRouteUid = useRef<string | null>(null);
-  const testGeofenceShapeUid = useRef<string | null>(null);
   const prefTests = useRef<Promise<void> | null>(null);
   const bridgeTests = useRef<Promise<void> | null>(null);
+  const asyncTests = useRef<Promise<void> | null>(null);
   const navTests = useRef<Promise<void> | null>(null);
   const dropdownTests = useRef<Promise<void> | null>(null);
   // Drives the banner and the COMPLETE line. phase.current is a ref, so setting
@@ -134,6 +141,11 @@ export function IntegrationTestPage() {
     bridgeTests.current = runCustomBridgeTests()
       .then(rs => rs.forEach(r => addResult('customBridge', r)))
       .catch(e => addResult('customBridge', { name: 'custom bridge tests ran', pass: false, detail: String(e) }));
+
+    // --- Async bridge methods (#120) ---
+    asyncTests.current = runAsyncBridgeTests()
+      .then(rs => rs.forEach(r => addResult('asyncBridge', r)))
+      .catch(e => addResult('asyncBridge', { name: 'async bridge tests ran', pass: false, detail: String(e) }));
 
     // --- Bridge basics ---
     const native = isNative();
@@ -300,8 +312,8 @@ export function IntegrationTestPage() {
     })();
 
     // --- Back button ---
-    // A page can't send itself a real back press, and calling closeDropdown()
-    // would close the panel mid-run, so only check the bridge has both methods.
+    // Real back presses are made at the end (backPress.tsx). Calling
+    // closeDropdown() would close the panel mid-run, so only check it is there.
     check(typeof window._atak?.closeDropdown === 'function', 'bridge has closeDropdown');
     check(typeof window._atak?.setBackHandlerEnabled === 'function',
       'bridge has setBackHandlerEnabled');
@@ -625,58 +637,42 @@ export function IntegrationTestPage() {
     if (phase.current !== 'geofence-test') return;
     phase.current = 'prefs-test';
 
-    // useGeofenceAlerts returns array (empty — no active fences in test)
+    // useGeofenceAlerts returns array (empty: the test fence is not created yet)
     addResult('geofence', {
       name: 'useGeofenceAlerts returns array',
       pass: Array.isArray(geofenceAlerts),
       detail: `${geofenceAlerts.length} alerts`,
     });
 
-    // createGeofence + removeGeofence roundtrip
-    // Create a circle to attach a geofence to
-    const circleUid = addCircle({
-      center: { lat: 38.897, lng: -77.036 },
-      radius: 200,
-      title: 'TEST_GEOFENCE_CIRCLE',
-    });
+    const geofenceTests = runGeofenceTests({
+      items: () => itemsRef.current,
+      alerts: () => alertsRef.current,
+    })
+      .then(rs => rs.forEach(r => addResult('geofence', r)))
+      .catch(e => addResult('geofence', { name: 'geofence tests ran', pass: false, detail: String(e) }));
 
-    if (circleUid) {
-      testGeofenceShapeUid.current = circleUid;
-
-      try {
-        createGeofence({
-          shapeUid: circleUid,
-          trigger: 'both',
-          monitoredTypes: 'all',
-        });
-        addResult('geofence', { name: 'createGeofence no crash', pass: true, detail: `on ${circleUid}` });
-      } catch (e) {
-        addResult('geofence', { name: 'createGeofence no crash', pass: false, detail: String(e) });
+    // Wait for the geofence tests, and the preference type, custom bridge, async bridge,
+    // dropdown and nav visibility tests started in phase 1, then the
+    // navigation lock, then the back presses, then the final count
+    Promise.all([geofenceTests, prefTests.current, bridgeTests.current, asyncTests.current, dropdownTests.current, navTests.current]).then(async () => {
+      if (isBundledPage()) {
+        try {
+          (await runNavLockTests()).forEach(r => addResult('navLock', r));
+        } catch (e) {
+          addResult('navLock', { name: 'navigation lock tests ran', pass: false, detail: String(e) });
+        }
       }
-
       try {
-        removeGeofence(circleUid);
-        addResult('geofence', { name: 'removeGeofence no crash', pass: true });
+        (await runBackPressTests()).forEach(r => addResult('backPress', r));
       } catch (e) {
-        addResult('geofence', { name: 'removeGeofence no crash', pass: false, detail: String(e) });
+        addResult('backPress', { name: 'back press tests ran', pass: false, detail: String(e) });
       }
-
-      // Clean up the test circle
-      removeShape(circleUid);
-    } else {
-      addResult('geofence', { name: 'createGeofence no crash', pass: false, detail: 'could not create test circle' });
-      addResult('geofence', { name: 'removeGeofence no crash', pass: false, detail: 'could not create test circle' });
-    }
-
-    // Wait for the preference type, custom bridge, dropdown and nav visibility
-    // tests started in phase 1, then the final count
-    Promise.all([prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(() => {
       phase.current = 'done';
       setDone(true);
     });
   }, [phase.current === 'geofence-test' ? 'run' : '']);
 
-  const summary = summarize(results, { contacts: contactsSeen.current });
+  const summary = summarize(results, { contacts: contactsSeen.current, bundled: isBundledPage() });
   const { passed, total } = summary;
   const failed = total - passed;
   // Phases that recorded a different number of results than TEST_PLAN says.

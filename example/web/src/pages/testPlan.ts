@@ -10,6 +10,8 @@
 export interface DeviceFacts {
   /** Contacts the contacts phase saw, or null if that phase never ran. */
   contacts: number | null;
+  /** Whether the page is the APK's bundled one; the navigation lock is off otherwise. */
+  bundled: boolean;
 }
 
 /**
@@ -22,10 +24,11 @@ export const TEST_PLAN = {
   // setDropdownSize, then the dropDownSizeChanged event and the size after it.
   dropdown: () => 3,
   nav: () => 1,
-  // preferenceTypes.ts and customBridge.ts. A run that throws records a single
-  // failure instead, which also comes up short.
+  // preferenceTypes.ts, customBridge.ts and asyncBridge.ts. A run that throws
+  // records a single failure instead, which also comes up short.
   prefTypes: () => 16,
   customBridge: () => 5,
+  asyncBridge: () => 5,
   // Phases 2-12.
   marker: () => 5,
   shape: () => 5,
@@ -34,7 +37,11 @@ export const TEST_PLAN = {
   // "useContact tracks contact" runs only when there is a contact to track.
   contacts: (f: DeviceFacts) => (f.contacts ? 3 : 2),
   chat: () => 5,
-  geofence: () => 3,
+  geofence: () => 4,
+  // navLock.ts
+  navLock: (f: DeviceFacts) => (f.bundled ? 6 : 0),
+  // backPress.tsx, last: it needs the panel to itself.
+  backPress: () => 2,
 } satisfies Record<string, (f: DeviceFacts) => number>;
 
 export type Phase = keyof typeof TEST_PLAN;

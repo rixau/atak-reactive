@@ -40,6 +40,7 @@ on:
       - 'lib/**'
       - 'sdk/**'
       - 'scripts/build-example.sh'
+      - 'scripts/maven-central-mirror.init.gradle'
       - 'scripts/publish-example.sh'
       - '.github/workflows/publish-example.yml'
   workflow_dispatch:

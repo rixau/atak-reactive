@@ -7,7 +7,8 @@ export interface GeofenceAlertData {
   timestamp: number;
   lat: number;
   lng: number;
-  alt: number;
+  /** Null when the altitude is not known. */
+  alt: number | null;
 }
 
 export interface GeofenceOptions {

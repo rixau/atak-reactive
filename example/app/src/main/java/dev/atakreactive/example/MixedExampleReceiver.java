@@ -77,6 +77,10 @@ public class MixedExampleReceiver extends DropDownReceiver implements OnStateLis
         tabViews[1] = createConfigTab();
 
         reactTab = new ReactiveWebView(getMapView(), pluginContext, "web/index.html#/embedded");
+        reactTab.addBridge("reports", new ReportsBridge());
+        // The other half of onBackButtonPressed() below: a press handleBack()
+        // took, but that the page then had no use for.
+        reactTab.setOnBackPressUnused(this::closeDropDown);
         tabViews[2] = reactTab;
 
         for (View v : tabViews) {
