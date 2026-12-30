@@ -602,7 +602,7 @@ public String load(String id) throws IOException {
 - **Results arrive while the panel is closed or covered**, unlike events. But a reload cancels the calls of the page before it, and so does opening a `ReactiveDropDown` through its broadcast, which reloads the page. Destroying the view cancels them too.
 - **The page needs the SDK**, which adds the promise functions when it is imported. If your bridge file imports only its types, add `import '@atak-reactive/sdk';`. In a browser there is no `window._platformSim` at all.
 - `addBridge` throws `IllegalArgumentException` if an async method also has `@JavascriptInterface` or shares its name with one that does, is overloaded, static or not public, is named `then` or `__proto__`, or uses other types. The mark isn't inherited: an override needs its own.
-- **Release builds** need a keep rule, because the page calls the method by name. The AAR brings it. If you compile the bridge source into your plugin instead, or already ran `init` with an older CLI, run `npx @atak-reactive/cli init` again to add it to `proguard-gradle.txt`.
+- **Release builds** need a keep rule, because the page calls the method by name. The AAR brings it, so most plugins need nothing. If you compile the bridge source into your plugin instead, copy the `AsyncBridgeMethod` rules from [consumer-rules.pro](lib/consumer-rules.pro) into your `proguard-gradle.txt`. Don't run `init` for this: it replaces a source copy with the AAR, and deletes any edits you made to it.
 
 The example app's Home tab has a 5-second call to try: [ReportsBridge.java](example/app/src/main/java/dev/atakreactive/example/ReportsBridge.java), [reports.ts](example/web/src/bridges/reports.ts) and [SlowCallDemo.tsx](example/web/src/SlowCallDemo.tsx).
 
@@ -750,7 +750,7 @@ One Java relay per domain, one JS store, N hooks. Debouncing on the Java side, f
 
 ```bash
 # Unit tests (headless, no emulator needed)
-cd sdk && npm test          # 153 tests via vitest
+cd sdk && npm test          # vitest
 
 # Scaffold a new project from this checkout and build it (after npm ci in cli/ and sdk/)
 ./scripts/check-scaffold-build.sh
