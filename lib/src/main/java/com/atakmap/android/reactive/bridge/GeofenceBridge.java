@@ -1,5 +1,8 @@
 package com.atakmap.android.reactive.bridge;
 
+import android.os.Handler;
+import android.os.Looper;
+
 import com.atakmap.android.geofence.alert.GeoFenceAlerting;
 import com.atakmap.android.geofence.component.GeoFenceComponent;
 import com.atakmap.android.geofence.data.GeoFence;
@@ -21,10 +24,40 @@ import java.util.List;
 public class GeofenceBridge {
 
     private static final String TAG = "GeofenceBridge";
+    private static final long RETRY_MS = 2000;
 
     private final MapView mapView;
     private final BridgeEventEmitter emitter;
-    private GeoFenceAlerting.GeoFenceAlertListener alertListener;
+    private final Handler retryHandler = new Handler(Looper.getMainLooper());
+    private final GeoFenceAlerting.GeoFenceAlertListener alertListener = this::onAlert;
+    /** Where alertListener is registered, or null. Only touched by {@link #listener}. */
+    private GeoFenceAlerting alerting;
+
+    /** Wanted for the bridge's whole life; paused while the host is detached. */
+    private final RetryingListener listener = new RetryingListener(
+            new RetryingListener.Target() {
+                @Override
+                public boolean register(boolean isRetry) {
+                    return addAlertListener(isRetry);
+                }
+
+                @Override
+                public void unregister() {
+                    alerting.removeOnGeoFenceAlertListener(alertListener);
+                    alerting = null;
+                }
+            },
+            new RetryingListener.RetryTimer() {
+                @Override
+                public void schedule(Runnable retry) {
+                    retryHandler.postDelayed(retry, RETRY_MS);
+                }
+
+                @Override
+                public void cancel(Runnable retry) {
+                    retryHandler.removeCallbacks(retry);
+                }
+            });
 
     public GeofenceBridge(MapView mapView, BridgeEventEmitter emitter) {
         this.mapView = mapView;
@@ -32,57 +65,79 @@ public class GeofenceBridge {
     }
 
     public void start() {
-        GeoFenceComponent comp = GeoFenceComponent.getInstance();
-        if (comp == null) {
-            Log.w(TAG, "GeoFenceComponent not available");
-            return;
-        }
-
-        alertListener = alert -> {
-            try {
-                JSONObject json = new JSONObject();
-
-                PointMapItem item = alert.getItem();
-                json.put("itemUid", item != null ? item.getUID() : "");
-                json.put("itemCallsign", item != null
-                        ? item.getMetaString("callsign", "") : "");
-
-                MapItem monitorItem = alert.getMonitorItem();
-                json.put("fenceUid", monitorItem != null
-                        ? monitorItem.getUID() : "");
-                json.put("fenceTitle", monitorItem != null
-                        ? monitorItem.getTitle() : "");
-
-                json.put("entered", alert.isEntered());
-                json.put("timestamp", alert.getTimestamp());
-
-                GeoPoint pt = alert.getDetectedPoint();
-                if (pt != null) {
-                    json.put("lat", pt.getLatitude());
-                    json.put("lng", pt.getLongitude());
-                    json.put("alt", pt.getAltitude());
-                } else {
-                    json.put("lat", 0);
-                    json.put("lng", 0);
-                    json.put("alt", 0);
-                }
-
-                emitter.emit("geofenceAlert", json.toString());
-            } catch (Exception e) {
-                Log.e(TAG, "Error emitting geofence alert", e);
-            }
-        };
-
-        comp.getManager().getAlerting().addOnGeoFenceAlertListener(alertListener);
+        listener.start();
     }
 
     public void stop() {
-        if (alertListener == null) return;
+        listener.stop();
+    }
+
+    /**
+     * Stop listening while the host is detached. Alerts raised meanwhile are
+     * not delivered later: each one is a moment, not state, and ATAK shows its
+     * own alert for it either way.
+     */
+    public void pause() {
+        listener.pause();
+    }
+
+    public void resume() {
+        listener.resume();
+    }
+
+    /** False if ATAK's geofence component is not up yet. */
+    private boolean addAlertListener(boolean isRetry) {
         GeoFenceComponent comp = GeoFenceComponent.getInstance();
-        if (comp != null) {
-            comp.getManager().getAlerting().removeOnGeoFenceAlertListener(alertListener);
+        GeoFenceManager manager = comp != null ? comp.getManager() : null;
+        GeoFenceAlerting current = manager != null ? manager.getAlerting() : null;
+        if (current == null) {
+            if (!isRetry) {
+                Log.w(TAG, "Geofence alerting not available yet, will retry");
+            }
+            return false;
         }
-        alertListener = null;
+        current.addOnGeoFenceAlertListener(alertListener);
+        alerting = current;
+        return true;
+    }
+
+    /** Called on ATAK's geofence monitor thread. */
+    private void onAlert(GeoFenceAlerting.Alert alert) {
+        try {
+            JSONObject json = new JSONObject();
+
+            PointMapItem item = alert.getItem();
+            json.put("itemUid", item != null ? item.getUID() : "");
+            json.put("itemCallsign", item != null
+                    ? item.getMetaString("callsign", "") : "");
+
+            MapItem monitorItem = alert.getMonitorItem();
+            json.put("fenceUid", monitorItem != null
+                    ? monitorItem.getUID() : "");
+            String title = monitorItem != null ? monitorItem.getTitle() : null;
+            json.put("fenceTitle", title != null ? title : "");
+
+            json.put("entered", alert.isEntered());
+            json.put("timestamp", alert.getTimestamp());
+
+            GeoPoint pt = alert.getDetectedPoint();
+            if (pt != null) {
+                json.put("lat", pt.getLatitude());
+                json.put("lng", pt.getLongitude());
+                // NaN for an item with no altitude, which put() rejects: the
+                // whole alert would be lost.
+                json.put("alt", pt.isAltitudeValid()
+                        ? pt.getAltitude() : JSONObject.NULL);
+            } else {
+                json.put("lat", 0);
+                json.put("lng", 0);
+                json.put("alt", JSONObject.NULL);
+            }
+
+            emitter.emit("geofenceAlert", json.toString());
+        } catch (Exception e) {
+            Log.e(TAG, "Error emitting geofence alert", e);
+        }
     }
 
     public String createGeofence(String optionsJson) {
@@ -169,6 +224,6 @@ public class GeofenceBridge {
     }
 
     public void dispose() {
-        stop();
+        listener.dispose();
     }
 }

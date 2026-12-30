@@ -11,7 +11,7 @@
 set -e
 
 # CI overrides this (ci-e2e.sh): a cold ATAK in an emulator is slower (#105).
-TIMEOUT=${TIMEOUT:-30}
+TIMEOUT=${TIMEOUT:-60}
 
 echo "=== atak-reactive integration test ==="
 

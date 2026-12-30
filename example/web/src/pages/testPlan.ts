@@ -34,7 +34,7 @@ export const TEST_PLAN = {
   // "useContact tracks contact" runs only when there is a contact to track.
   contacts: (f: DeviceFacts) => (f.contacts ? 3 : 2),
   chat: () => 5,
-  geofence: () => 3,
+  geofence: () => 4,
 } satisfies Record<string, (f: DeviceFacts) => number>;
 
 export type Phase = keyof typeof TEST_PLAN;

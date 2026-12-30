@@ -343,7 +343,7 @@ mounted (or `enabled`) only while there is something to go back from.
 Closing a panel does not unmount the page: its hooks stay mounted and their subscriptions stay registered. What stops is the native side. Whenever the panel's WebView leaves the window — the dropdown is closed, a retained dropdown is covered by another one, or ATAK parks an embedded `ReactiveWebView` — the bridge:
 
 - **drops every event** instead of queueing it. Nothing is held for the page and nothing is replayed when it comes back.
-- **pauses its producers**: the ATAK listeners behind map items, CoT, contacts, chat, intents and navigation state are unregistered, so a closed panel does no work.
+- **pauses its producers**: the ATAK listeners behind map items, CoT, contacts, chat, intents, navigation state and geofence alerts are unregistered, so a closed panel does no work.
 
 When the view is attached again, the producers the page still has subscribed restart and the page receives `bridgeResumed`. The built-in stores re-sync from current ATAK state rather than catching up on missed events:
 
@@ -357,6 +357,7 @@ When the view is attached again, the producers the page still has subscribed res
 | `useDropdownVisible()`, `useDropdownSize()` | The panel's current visibility and size are sent again. |
 | `useCotStream()`, `useCotEvent()` | Not re-synced: CoT received while detached is lost. Markers it created or moved still arrive through `useMapItems()`. |
 | `useIntent()`, `useIntentCallback()` | Not re-synced: broadcasts received while detached are lost, as they would be for a native panel whose receivers are unregistered on close. |
+| `useGeofenceAlerts()` | Not re-synced: alerts raised while detached are lost to the page. The ones it already collected are kept only while the page stays loaded: opening a `ReactiveDropDown` through its broadcast reloads the page, and the list starts empty again. ATAK still shows its own alert for each. |
 
 Other events (`mapClick`, `itemSelected`, `radialMenuChanged`, …) are also dropped while detached; re-read anything you cache from them on `bridgeResumed`. `useRadialMenu()` has no getter to re-read, so it keeps its last value until the next show/hide. Events a custom bridge sends with `view.emitToJs(...)` (see [Custom Bridges](#custom-bridges)) are dropped the same way; such a bridge can pause its own listeners with `addHostStateListener(...)` on the view's current emitter (`getEventEmitter()` / `getEmitter()`), registering again after a renderer-crash rebuild, which replaces the emitter. Receiving events while a panel is closed is not supported.
 

@@ -85,6 +85,7 @@ public class AtakBridge {
             pause();
         }
         this.navigationRelay.start();
+        this.geofenceBridge.start();
 
         // Name the loaded bridge and where its class came from. An APK can contain
         // two copies of these classes (an AAR plus a source build); in debug the
@@ -905,6 +906,7 @@ public class AtakBridge {
             chatBridge.pause();
             intentBridge.pause();
             navigationRelay.pause();
+            geofenceBridge.pause();
         }
         Log.d(TAG, "Producers paused (host detached)");
     }
@@ -928,6 +930,7 @@ public class AtakBridge {
             chatBridge.resume();
             intentBridge.resume();
             navigationRelay.resume();
+            geofenceBridge.resume();
         }
         Log.d(TAG, "Producers resumed (host attached)");
         emitter.emit("bridgeResumed", "{}");
@@ -951,7 +954,7 @@ public class AtakBridge {
         navigationRelay.dispose();
         contactBridge.dispose();
         chatBridge.dispose();
-        geofenceBridge.stop();
+        geofenceBridge.dispose();
         relay.dispose();
         cotBridge.dispose();
         intentBridge.dispose();
