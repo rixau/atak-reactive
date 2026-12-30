@@ -9,7 +9,7 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  external: ['react'],
+  external: ['react', 'react-dom'],
   define: {
     __SDK_VERSION__: JSON.stringify(pkg.version),
   },

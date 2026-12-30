@@ -50,6 +50,7 @@ import { on, off } from '@atak-reactive/sdk';
 import { runPreferenceTypeTests } from './preferenceTypes';
 import { runCustomBridgeTests } from './customBridge';
 import { runGeofenceTests } from './geofence';
+import { runBackPressTests } from './backPress';
 import { reportLines, summarize, type Phase } from './testPlan';
 
 interface TestResult {
@@ -303,8 +304,8 @@ export function IntegrationTestPage() {
     })();
 
     // --- Back button ---
-    // A page can't send itself a real back press, and calling closeDropdown()
-    // would close the panel mid-run, so only check the bridge has both methods.
+    // Real back presses are made at the end (backPress.tsx). Calling
+    // closeDropdown() would close the panel mid-run, so only check it is there.
     check(typeof window._atak?.closeDropdown === 'function', 'bridge has closeDropdown');
     check(typeof window._atak?.setBackHandlerEnabled === 'function',
       'bridge has setBackHandlerEnabled');
@@ -643,8 +644,14 @@ export function IntegrationTestPage() {
       .catch(e => addResult('geofence', { name: 'geofence tests ran', pass: false, detail: String(e) }));
 
     // Wait for the geofence tests, and the preference type, custom bridge,
-    // dropdown and nav visibility tests started in phase 1, then the final count
-    Promise.all([geofenceTests, prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(() => {
+    // dropdown and nav visibility tests started in phase 1, then the back
+    // presses, then the final count
+    Promise.all([geofenceTests, prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(async () => {
+      try {
+        (await runBackPressTests()).forEach(r => addResult('backPress', r));
+      } catch (e) {
+        addResult('backPress', { name: 'back press tests ran', pass: false, detail: String(e) });
+      }
       phase.current = 'done';
       setDone(true);
     });

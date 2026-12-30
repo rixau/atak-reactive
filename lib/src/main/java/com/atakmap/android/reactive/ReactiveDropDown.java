@@ -364,6 +364,7 @@ public class ReactiveDropDown extends DropDownReceiver
         eventEmitter = new BridgeEventEmitter(webView);
         bridge = new AtakBridge(mapView, eventEmitter);
         bridge.setDropDown(this);
+        bridge.setOnBackPressUnused(this::onBackPressUnused);
         // ATAK reports visibility and size around the attach, sometimes just
         // before it, and the emitter drops anything sent while the view is
         // detached. Re-send the panel's current state once it is attached, so
@@ -657,6 +658,9 @@ public class ReactiveDropDown extends DropDownReceiver
     @Override
     public void onDropDownClose() {
         stopDevRetry();
+        if (bridge != null) {
+            bridge.getBackPresses().clear();
+        }
         if (eventEmitter != null) {
             eventEmitter.emit("dropDownClose", "{}");
             stopPreferenceListener();
@@ -675,11 +679,17 @@ public class ReactiveDropDown extends DropDownReceiver
     /**
      * ATAK closes the panel when this returns false. Offer the press to the page
      * first — a mounted useBackHandler, then router history — and close only once
-     * there is nowhere left to go back to.
+     * there is nowhere left to go back to, or the page has stopped responding.
      */
     @Override
     protected boolean onBackButtonPressed() {
-        return BackPress.handle(webView, bridge, eventEmitter, prodUrl, devUrl);
+        return BackPress.handle(webView, bridge, eventEmitter);
+    }
+
+    /** The page had no use for a press onBackButtonPressed() had claimed for it. */
+    private void onBackPressUnused() {
+        if (disposed || webView == null || isClosed()) return;
+        if (!BackPress.goBack(webView)) closeDropDown();
     }
 
     @Override
@@ -807,6 +817,8 @@ public class ReactiveDropDown extends DropDownReceiver
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             Log.d(TAG, "Loading: " + url);
+            // The page they were sent to is gone.
+            if (bridge != null) bridge.getBackPresses().clear();
             super.onPageStarted(view, url, favicon);
         }
 

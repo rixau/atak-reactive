@@ -35,6 +35,8 @@ export const TEST_PLAN = {
   contacts: (f: DeviceFacts) => (f.contacts ? 3 : 2),
   chat: () => 5,
   geofence: () => 4,
+  // backPress.tsx, last: it needs the panel to itself.
+  backPress: () => 2,
 } satisfies Record<string, (f: DeviceFacts) => number>;
 
 export type Phase = keyof typeof TEST_PLAN;

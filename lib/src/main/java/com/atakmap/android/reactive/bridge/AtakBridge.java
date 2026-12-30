@@ -43,6 +43,8 @@ public class AtakBridge {
     private final ContactBridge contactBridge;
     private final ChatBridge chatBridge;
     private final GeofenceBridge geofenceBridge;
+    private final BackPressTracker backPresses = new BackPressTracker();
+    private volatile Runnable onBackPressUnused;
     private ReactiveDropDown dropDown;
 
     /**
@@ -53,6 +55,8 @@ public class AtakBridge {
     private boolean paused = false;
     private boolean disposed = false;
     private final BridgeEventEmitter.HostStateListener hostStateListener = attached -> {
+        // A press belongs to the panel as it was when back was pressed.
+        backPresses.clear();
         if (attached) {
             resume();
         } else {
@@ -286,7 +290,8 @@ public class AtakBridge {
     /**
      * True while the page has at least one useBackHandler mounted. Written from the
      * JavaBridge thread, read on the UI thread when ATAK delivers a back press:
-     * that call must answer immediately, so it cannot ask the page and wait.
+     * that call must answer immediately, so it cannot ask the page and wait. The
+     * page says afterwards whether it used the press; see BackPressTracker.
      */
     private volatile boolean backHandlerEnabled = false;
 
@@ -297,6 +302,38 @@ public class AtakBridge {
 
     public boolean isBackHandlerEnabled() {
         return backHandlerEnabled;
+    }
+
+    /**
+     * Called once by each page as its SDK loads: it will answer every
+     * {@code backPressed} that has an {@code id}. An older SDK never calls this,
+     * and its silence is not taken for a hang.
+     */
+    @JavascriptInterface
+    public void enableBackPressAnswers() {
+        backPresses.pageDeclared();
+    }
+
+    /** Whether the page used the back press with this ID. */
+    @JavascriptInterface
+    public void answerBackPress(int id, boolean handled) {
+        if (!backPresses.answer(id, handled)) return;
+        mapView.post(() -> {
+            Runnable action = onBackPressUnused;
+            if (backPresses.takeUnused(id) && action != null) action.run();
+        });
+    }
+
+    /**
+     * What to do, on the UI thread, with a back press that was sent to the page
+     * and that the page turned out to have no use for. Set by the hosting view.
+     */
+    public void setOnBackPressUnused(Runnable action) {
+        onBackPressUnused = action;
+    }
+
+    public BackPressTracker getBackPresses() {
+        return backPresses;
     }
 
     // --- Nav visibility ---
@@ -948,6 +985,7 @@ public class AtakBridge {
             disposed = true;
         }
         emitter.removeHostStateListener(hostStateListener);
+        backPresses.clear();
         markerManager.removeAll();
         shapeManager.removeAll();
         routeManager.removeAll();

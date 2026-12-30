@@ -1,14 +1,19 @@
 package com.atakmap.android.reactive;
 
+import android.os.SystemClock;
 import android.webkit.WebView;
 
 import com.atakmap.android.reactive.bridge.AtakBridge;
+import com.atakmap.android.reactive.bridge.BackPressTracker;
 import com.atakmap.android.reactive.bridge.BridgeEventEmitter;
+import com.atakmap.coremap.log.Log;
 
 /**
  * Back-press handling shared by ReactiveDropDown and ReactiveWebView. UI thread only.
  */
 final class BackPress {
+
+    private static final String TAG = "BackPress";
 
     private BackPress() {
     }
@@ -17,20 +22,46 @@ final class BackPress {
      * Offer a back press to the page: a mounted useBackHandler first, then the
      * WebView's own history (router navigation).
      *
+     * A press sent to the page is claimed before the page has seen it. If the page
+     * answers that it had no use for it, the bridge runs the host's
+     * {@link AtakBridge#setOnBackPressUnused} action, which carries on from
+     * {@link #goBack}.
+     *
      * @return true if the press was used; false when there is nowhere left to go
-     *         back to and the host should close the panel
+     *         back to, or the page has stopped responding, and the host should
+     *         close the panel
      */
-    static boolean handle(WebView webView, AtakBridge bridge, BridgeEventEmitter emitter,
-            String prodUrl, String devUrl) {
-        if (webView == null) return false;
+    static boolean handle(WebView webView, AtakBridge bridge, BridgeEventEmitter emitter) {
+        if (webView == null || isPlaceholder(webView.getUrl())) return false;
+
+        if (bridge != null && emitter != null) {
+            BackPressTracker presses = bridge.getBackPresses();
+            if (presses.isUnresponsive(SystemClock.uptimeMillis())) {
+                Log.w(TAG, "The page has not answered an earlier back press; closing the panel");
+                presses.abandon();
+                return false;
+            }
+            if (bridge.isBackHandlerEnabled()) {
+                int id = presses.press();
+                emitter.emit("backPressed", "{\"id\":" + id + "}");
+                // Queued behind the emit, so a busy UI thread is not held
+                // against the page.
+                webView.post(() -> presses.delivered(id, SystemClock.uptimeMillis()));
+                return true;
+            }
+        }
+        return goBack(webView);
+    }
+
+    /**
+     * Go back in the WebView's own history.
+     *
+     * @return false when there is nowhere to go back to
+     */
+    static boolean goBack(WebView webView) {
         // The dev loading and error screens are not the app. Nothing on them can
         // use a back press, and history behind them leads nowhere useful.
         if (isPlaceholder(webView.getUrl())) return false;
-
-        if (bridge != null && emitter != null && bridge.isBackHandlerEnabled()) {
-            emitter.emit("backPressed", "{}");
-            return true;
-        }
         // Covers an external page the app navigated to as well: back returns to
         // the app rather than closing the panel.
         if (webView.canGoBack()) {

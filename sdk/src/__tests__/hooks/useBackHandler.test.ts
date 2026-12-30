@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createElement, type ReactNode } from 'react';
-import { render, renderHook } from '@testing-library/react';
+import { createElement, startTransition, useLayoutEffect, useState, type ReactNode } from 'react';
+import { act, render, renderHook } from '@testing-library/react';
 import { createMockBridge } from '../setup';
 import { emitFromNative } from '../helpers';
 
@@ -189,7 +189,189 @@ describe('useBackHandler', () => {
   });
 });
 
+describe('useBackHandler answers', () => {
+  // What Java sends for each press: the event with the press's ID.
+  function press(id: number) {
+    emitFromNative('backPressed', { id });
+  }
+
+  function answers() {
+    const answer = vi.fn();
+    window._atak = createMockBridge({ answerBackPress: answer });
+    return answer;
+  }
+
+  /** A detail view with a handler, over a list with none. */
+  async function detailView(onBack?: () => void) {
+    const { useBackHandler } = await loadModules();
+    function Detail({ close }: { close: () => void }) {
+      useBackHandler(() => {
+        onBack?.();
+        close();
+      });
+      return createElement('p', null, 'detail');
+    }
+    return function App() {
+      const [open, setOpen] = useState(true);
+      return open
+        ? createElement(Detail, { close: () => setOpen(false) })
+        : createElement('p', null, 'list');
+    };
+  }
+
+  it('hands back the second of two quick presses when the first closes the last handler', async () => {
+    const answer = answers();
+    const onBack = vi.fn();
+    const { container, unmount } = render(createElement(await detailView(onBack)));
+
+    // Nothing runs between the two, so only flushSync can have updated the UI.
+    act(() => {
+      press(1);
+      expect(container.textContent).toBe('list');
+      press(2);
+    });
+
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(answer.mock.calls).toEqual([[1, true], [2, false]]);
+    unmount();
+  });
+
+  it('closes a modal and then the detail view under it on two quick presses', async () => {
+    const answer = answers();
+    const { useBackHandler } = await loadModules();
+    function Layer({ close, children }: { close: () => void; children?: ReactNode }) {
+      useBackHandler(close);
+      return children;
+    }
+    function App() {
+      const [detail, setDetail] = useState(true);
+      const [modal, setModal] = useState(true);
+      if (!detail) return 'list';
+      return createElement(Layer, { close: () => setDetail(false) },
+        'detail', modal && createElement(Layer, { close: () => setModal(false) }, '+modal'));
+    }
+    const { container, unmount } = render(createElement(App));
+    expect(container.textContent).toBe('detail+modal');
+
+    act(() => {
+      press(1);
+      expect(container.textContent).toBe('detail');
+      press(2);
+      expect(container.textContent).toBe('list');
+    });
+    expect(answer.mock.calls).toEqual([[1, true], [2, true]]);
+    unmount();
+  });
+
+  it('clears the native flag before it answers', async () => {
+    const calls: unknown[][] = [];
+    window._atak = createMockBridge({
+      setBackHandlerEnabled: (enabled) => calls.push(['enabled', enabled]),
+      answerBackPress: (id, handled) => calls.push(['answer', id, handled]),
+    });
+    const { unmount } = render(createElement(await detailView()));
+    act(() => press(1));
+    expect(calls).toEqual([['enabled', true], ['enabled', false], ['answer', 1, true]]);
+    unmount();
+  });
+
+  it('answers "not used" with no handler, and with only disabled ones', async () => {
+    const answer = answers();
+    const { useBackHandler } = await loadModules();
+    press(1);
+    const { unmount } = renderHook(() => useBackHandler(() => {}, false));
+    press(2);
+    expect(answer.mock.calls).toEqual([[1, false], [2, false]]);
+    unmount();
+  });
+
+  it('answers "not used" when the handler throws', async () => {
+    const answer = answers();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { useBackHandler } = await loadModules();
+    const { unmount } = renderHook(() => useBackHandler(() => {
+      throw new Error('broken handler');
+    }));
+
+    act(() => press(1));
+    expect(answer.mock.calls).toEqual([[1, false]]);
+    expect(error.mock.calls.flat().map(String).join()).toContain('broken handler');
+
+    unmount();
+    error.mockRestore();
+  });
+
+  it('still runs the handler and answers when React is already rendering', async () => {
+    const answer = answers();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const handler = vi.fn();
+    const { useBackHandler } = await loadModules();
+    function Presser() {
+      useLayoutEffect(() => press(1), []);
+      return null;
+    }
+    const { unmount } = renderHook(() => useBackHandler(handler));
+    // React refuses to flush from inside a lifecycle method, but runs the callback.
+    const presser = render(createElement(Presser));
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(answer.mock.calls).toEqual([[1, true]]);
+
+    presser.unmount();
+    unmount();
+    error.mockRestore();
+  });
+
+  // The documented limit: work the handler leaves to finish later is not
+  // flushed, so the handler is still there for a second quick press.
+  it('runs the handler again if its update has not landed yet', async () => {
+    const answer = answers();
+    const { useBackHandler } = await loadModules();
+    const onBack = vi.fn();
+    function Detail({ close }: { close: () => void }) {
+      useBackHandler(() => {
+        onBack();
+        startTransition(close);
+      });
+      return null;
+    }
+    function App() {
+      const [open, setOpen] = useState(true);
+      return open ? createElement(Detail, { close: () => setOpen(false) }) : null;
+    }
+    const { unmount } = render(createElement(App));
+    act(() => {
+      press(1);
+      press(2);
+    });
+    expect(onBack).toHaveBeenCalledTimes(2);
+    expect(answer.mock.calls).toEqual([[1, true], [2, true]]);
+    unmount();
+  });
+
+  it('does not answer a press without an ID, from a bridge that takes no answers', async () => {
+    const answer = answers();
+    const { useBackHandler } = await loadModules();
+    const handler = vi.fn();
+    const { unmount } = renderHook(() => useBackHandler(handler));
+    emitFromNative('backPressed', {});
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(answer).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
 describe('useBackHandler module load', () => {
+  it('declares that this page answers, after clearing the flag', async () => {
+    vi.resetModules();
+    const calls: string[] = [];
+    window._atak = createMockBridge({
+      setBackHandlerEnabled: () => calls.push('clear'),
+      enableBackPressAnswers: () => calls.push('declare'),
+    });
+    await import('../../hooks/useBackHandler');
+    expect(calls).toEqual(['clear', 'declare']);
+  });
+
   it('clears a flag left set by the previous page before any handler mounts', async () => {
     // A reload skips the old page's unmount cleanup, so Java may still hold the
     // flag. Loading the SDK must clear it.

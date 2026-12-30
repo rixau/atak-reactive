@@ -32,7 +32,8 @@ export type AtakEventMap = {
   dropDownVisible: boolean;
   dropDownClose: Record<string, never>;
   dropDownSizeChanged: { width: number; height: number };
-  backPressed: Record<string, never>;
+  /** `id` is for the SDK's own answer to the bridge; absent on older bridges. */
+  backPressed: { id?: number };
   navVisible: boolean;
   preferenceChanged: { key: string; value: string | null };
   radialMenuChanged: RadialMenuEvent;

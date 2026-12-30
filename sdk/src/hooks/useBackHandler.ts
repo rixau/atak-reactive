@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { on, off } from '../events';
-import { setBackHandlerEnabled } from '../bridge/dropdown';
+import { flushSync } from 'react-dom';
+import { on } from '../events';
+import {
+  answerBackPress,
+  enableBackPressAnswers,
+  setBackHandlerEnabled,
+} from '../bridge/dropdown';
 
 interface Entry {
   order: number;
@@ -19,13 +24,34 @@ let nextOrder = 0;
 // from one page reach the bridge in order, so this cannot land after a handler
 // mounted on first render.
 setBackHandlerEnabled(false);
+enableBackPressAnswers();
 
-function dispatch() {
+// Never removed. Java can send a press on the strength of a flag this page is
+// just about to clear, so one can arrive after the last handler has gone, and it
+// must be answered for Java to go back or close the panel instead.
+on('backPressed', dispatch);
+
+function dispatch({ id }: { id?: number }) {
   let top: Entry | undefined;
   handlers.forEach((e) => {
     if (!top || e.order > top.order) top = e;
   });
-  top?.run();
+  const run = top?.run;
+  let handled = false;
+  try {
+    if (run) {
+      // Rendered before the next press is looked at, so that one sees the UI this
+      // one leaves behind: a second quick press must not run the same handler.
+      flushSync(() => {
+        run();
+        handled = true;
+      });
+    }
+  } finally {
+    // A handler that threw has not used the press. Going on to the next step back
+    // is what keeps a broken handler from taking the back button away.
+    if (id !== undefined) answerBackPress(id, handled);
+  }
 }
 
 /**
@@ -39,6 +65,12 @@ function dispatch() {
  *
  * Unmount it, or pass `enabled: false`, once there is nothing left to go back
  * from, so back falls through to router history and then closes the panel.
+ *
+ * State the handler sets is rendered before it returns (`flushSync`), so two
+ * quick presses take two steps back. That does not cover anything the handler
+ * starts and leaves to finish later, such as `history.back()`, a router's
+ * `navigate()` or `startTransition`: until it lands the handler is still mounted,
+ * and a second quick press runs it again.
  */
 export function useBackHandler(handler: () => void, enabled = true): void {
   const ref = useRef(handler);
@@ -56,14 +88,12 @@ export function useBackHandler(handler: () => void, enabled = true): void {
     const entry: Entry = { order, run: () => ref.current() };
     handlers.add(entry);
     if (handlers.size === 1) {
-      on('backPressed', dispatch);
       setBackHandlerEnabled(true);
     }
 
     return () => {
       handlers.delete(entry);
       if (handlers.size === 0) {
-        off('backPressed', dispatch);
         setBackHandlerEnabled(false);
       }
     };
