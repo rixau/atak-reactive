@@ -70,18 +70,18 @@ run() { PATH="$W/bin:$PATH" TIMEOUT=2 bash "$SCRIPT" >"$W/out" 2>&1; }
 # --- Full runs pass ---
 logcat 25; run
 expect_rc "a full run with contacts" $? 0
-check "...reports the count and the expected count" 'has "ALL TESTS PASSED (87/87, 87 expected)"'
-check "...logs a line per phase" '[ "$(grep -c "INTEGRATION_TEST:PHASE:" "$W/logcat")" = 14 ]'
+check "...reports the count and the expected count" 'has "ALL TESTS PASSED (92/92, 92 expected)"'
+check "...logs a line per phase" '[ "$(grep -c "INTEGRATION_TEST:PHASE:" "$W/logcat")" = 15 ]'
 
 logcat 0; run
 expect_rc "a full run with no contacts (one check fewer)" $? 0
-check "...expects 86" 'has "ALL TESTS PASSED (86/86, 86 expected)"'
+check "...expects 91" 'has "ALL TESTS PASSED (91/91, 91 expected)"'
 
 # --- A result that silently drops out fails the run ---
 logcat 25 "-chat"; run
 expect_rc "one chat result never recorded" $? 1
 check "...names the phase that came up short" 'has "phase '"'"'chat'"'"' ran 4 of 5 expected tests"'
-check "...says how many ran and how many were expected" 'has "86 tests ran, 87 expected"'
+check "...says how many ran and how many were expected" 'has "91 tests ran, 92 expected"'
 check "...does not claim success" '! has "ALL TESTS PASSED"'
 
 logcat 25 "-contacts"; run
@@ -114,11 +114,11 @@ check "...says none ran" 'has "no tests ran"'
 # --- Failures still fail, with the count right ---
 logcat 25 "!marker"; run
 expect_rc "one failed result" $? 1
-check "...reports pass/total" 'has "TESTS FAILED (86/87)"'
+check "...reports pass/total" 'has "TESTS FAILED (91/92)"'
 
 logcat 25 "!marker -shape"; run
 expect_rc "a failure and a missing result" $? 1
-check "...reports both" 'has "TESTS FAILED (85/86)" && has "phase '"'"'shape'"'"' ran 4 of 5"'
+check "...reports both" 'has "TESTS FAILED (90/91)" && has "phase '"'"'shape'"'"' ran 4 of 5"'
 
 # --- Output the check cannot trust ---
 logcat 25; sed -i 's/ passed, [0-9]* expected/ passed/' "$W/logcat"; run

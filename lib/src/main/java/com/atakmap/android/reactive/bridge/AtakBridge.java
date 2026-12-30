@@ -1,5 +1,7 @@
 package com.atakmap.android.reactive.bridge;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.JavascriptInterface;
 
 import com.atakmap.android.maps.MapGroup;
@@ -24,6 +26,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public class AtakBridge {
@@ -45,6 +48,7 @@ public class AtakBridge {
     private final GeofenceBridge geofenceBridge;
     private final BackPressTracker backPresses = new BackPressTracker();
     private volatile Runnable onBackPressUnused;
+    private final AsyncCalls asyncCalls;
     private ReactiveDropDown dropDown;
 
     /**
@@ -78,6 +82,7 @@ public class AtakBridge {
         this.contactBridge = new ContactBridge(emitter);
         this.chatBridge = new ChatBridge(mapView, emitter);
         this.geofenceBridge = new GeofenceBridge(mapView, emitter);
+        this.asyncCalls = new AsyncCalls(new AsyncCallsHost(emitter));
 
         // Paused exactly while the WebView is off-window. A new WebView starts
         // out detached, so the bridge starts paused and the first attach is a
@@ -235,6 +240,64 @@ public class AtakBridge {
         } catch (Exception e) {
             Log.e(TAG, "Error removing preference: " + key, e);
             return "false";
+        }
+    }
+
+    // --- Async custom bridge methods ---
+
+    /** The custom bridges' async methods, by JS name. The page sees them from its next load. */
+    public void setAsyncMethods(Map<String, Map<String, AsyncMethod>> methods) {
+        asyncCalls.setMethods(methods);
+    }
+
+    /**
+     * Internal, for the SDK. A page has loaded: cancels the calls of the one before it.
+     *
+     * @return JSON: the names of the async methods, by bridge ({@code {"_store":["load"]}})
+     */
+    @JavascriptInterface
+    public String startAsyncPage(String token) {
+        return asyncCalls.startPage(token);
+    }
+
+    /**
+     * Internal, for the SDK. Starts a call, settled through {@code window.__atakAsync}.
+     *
+     * @param argsJson a JSON array
+     * @return "" if it was started, else why not
+     */
+    @JavascriptInterface
+    public String callAsync(String token, int id, String bridge, String method, String argsJson) {
+        return asyncCalls.call(token, id, bridge, method, argsJson);
+    }
+
+    private static final class AsyncCallsHost implements AsyncCalls.Host {
+        /** Not View.post(), which holds everything back while the WebView is detached. */
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private final BridgeEventEmitter emitter;
+
+        AsyncCallsHost(BridgeEventEmitter emitter) {
+            this.emitter = emitter;
+        }
+
+        @Override
+        public void post(Runnable task, long delayMs) {
+            main.postDelayed(task, delayMs);
+        }
+
+        @Override
+        public void cancel(Runnable task) {
+            main.removeCallbacks(task);
+        }
+
+        @Override
+        public void evaluate(String script) {
+            emitter.evaluate(script);
+        }
+
+        @Override
+        public void warn(String message) {
+            Log.w(TAG, message);
         }
     }
 
@@ -986,6 +1049,7 @@ public class AtakBridge {
         }
         emitter.removeHostStateListener(hostStateListener);
         backPresses.clear();
+        asyncCalls.dispose();
         markerManager.removeAll();
         shapeManager.removeAll();
         routeManager.removeAll();

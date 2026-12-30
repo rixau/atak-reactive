@@ -13,7 +13,8 @@ addJavascriptInterface).
 What the example shows:
 
 - Home: self location, the last map click and the selected map item, plus a
-  native tabbed dropdown with one React tab ("Mixed Demo").
+  native tabbed dropdown with one React tab ("Mixed Demo") and a 5-second call
+  to Java that leaves the page running ("Slow Call").
 - Map Items: create, list, select and delete markers; shapes and routes.
 - Settings: reading and writing ATAK preferences.
 - Test: an in-app integration test page that exercises the bridge.

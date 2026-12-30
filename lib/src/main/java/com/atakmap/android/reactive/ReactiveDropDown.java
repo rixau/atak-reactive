@@ -193,10 +193,11 @@ public class ReactiveDropDown extends DropDownReceiver
      * @param name   letters, digits and underscores, starting with a letter.
      *               Must not be {@code "atak"}, which is the built-in bridge, or
      *               a name already used by another bridge on this view.
-     * @param bridge object with @JavascriptInterface methods
+     * @param bridge object with @JavascriptInterface or {@link AsyncBridgeMethod} methods
      * @return this, for chaining
      * @throws IllegalArgumentException if the name is invalid, reserved or
-     *         already taken, or the bridge is null
+     *         already taken, the bridge is null, or one of its
+     *         {@link AsyncBridgeMethod}s breaks the rules given there
      */
     public ReactiveDropDown addBridge(String name, Object bridge) {
         register(name, bridge);
@@ -271,10 +272,10 @@ public class ReactiveDropDown extends DropDownReceiver
      *             same simple name collide, and it is NOT stable under
      *             minification: in a release build the class is renamed and so
      *             is the JS global. Use {@link #addBridge(String, Object)}.
-     * @param bridge object with @JavascriptInterface methods
+     * @param bridge object with @JavascriptInterface or {@link AsyncBridgeMethod} methods
      * @return this, for chaining
      * @throws IllegalArgumentException if the derived name is reserved or
-     *         already taken
+     *         already taken, or an {@link AsyncBridgeMethod} breaks its rules
      */
     @Deprecated
     public ReactiveDropDown addBridge(Object bridge) {
@@ -300,6 +301,7 @@ public class ReactiveDropDown extends DropDownReceiver
         // pages loaded from now on.
         if (webView != null && !disposed) {
             webView.addJavascriptInterface(bridge, jsName);
+            this.bridge.setAsyncMethods(customBridges.asyncMethods());
             Log.d(TAG, "Registered bridge: " + jsName);
             if (appPageLoaded) {
                 Log.w(TAG, "Bridge " + jsName + " was added after the page loaded; JS will "
@@ -332,8 +334,9 @@ public class ReactiveDropDown extends DropDownReceiver
      * @param additionalBridges custom bridges, each named after its class as by
      *        the deprecated {@link #addBridge(Object)}, with the same problems:
      *        prefer {@link #addBridge(String, Object)}.
-     * @throws IllegalArgumentException if two bridges derive the same name, or one
-     *         derives the reserved {@code atak}
+     * @throws IllegalArgumentException if two bridges derive the same name, one
+     *         derives the reserved {@code atak}, or an {@link AsyncBridgeMethod}
+     *         breaks its rules
      */
     public ReactiveDropDown(MapView mapView, Context pluginContext,
             String assetPath, boolean devMode, Object... additionalBridges) {
@@ -396,6 +399,7 @@ public class ReactiveDropDown extends DropDownReceiver
 
         eventEmitter = new BridgeEventEmitter(webView);
         bridge = new AtakBridge(mapView, eventEmitter);
+        bridge.setAsyncMethods(customBridges.asyncMethods());
         bridge.setDropDown(this);
         bridge.setOnBackPressUnused(this::onBackPressUnused);
         // ATAK reports visibility and size around the attach, sometimes just

@@ -242,4 +242,35 @@ public class BridgeRegistryTest {
         BridgeRegistry registry = new BridgeRegistry();
         registry.entries().put("_sim", new Other());
     }
+
+    static class AsyncBridge {
+        @AsyncBridgeMethod
+        public void load() {}
+    }
+
+    static class BadAsyncBridge {
+        @AsyncBridgeMethod
+        void load() {}
+    }
+
+    @Test
+    public void asyncMethodsAreListedByJsName() {
+        BridgeRegistry registry = new BridgeRegistry();
+        registry.add("store", new AsyncBridge());
+        registry.add("plain", new MyBridge());
+        Map<String, ?> before = registry.asyncMethods();
+        registry.addDerived(new AsyncBridge());
+        assertEquals("a copy: the bridge thread reads it", "[_store]", before.keySet().toString());
+        assertEquals("[_store, _asyncBridge]", registry.asyncMethods().keySet().toString());
+    }
+
+    @Test
+    public void aBridgeWithAnUnusableAsyncMethodIsNotRegistered() {
+        BridgeRegistry registry = new BridgeRegistry();
+        expectThrows(() -> registry.add("bad", new BadAsyncBridge()));
+        // The constructors that take bridges.
+        expectThrows(() -> registry.addDerived(new BadAsyncBridge()));
+        assertTrue(registry.entries().isEmpty());
+        assertTrue(registry.asyncMethods().isEmpty());
+    }
 }

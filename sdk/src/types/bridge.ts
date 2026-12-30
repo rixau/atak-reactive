@@ -129,6 +129,12 @@ export interface NativeBridge {
   createGeofence(optionsJson: string): string;
   removeGeofence(shapeUid: string): void;
   dismissGeofenceAlert(fenceUid: string, itemUid: string): void;
+
+  // Custom bridges' async methods. Internal: see bridge/async.ts.
+  /** Cancels the last page's calls. Absent on bridges at or below 0.6.0. */
+  startAsyncPage?(token: string): string;
+  /** Returns "" if the call was started, else why not. Absent on bridges at or below 0.6.0. */
+  callAsync?(token: string, id: number, bridge: string, method: string, argsJson: string): string;
 }
 
 declare global {
@@ -136,6 +142,9 @@ declare global {
     _atak?: NativeBridge;
     __atakBridge?: {
       emit(event: string, data: unknown): void;
+    };
+    __atakAsync?: {
+      settle(token: string, id: number, ok: boolean, value: unknown): void;
     };
   }
 }

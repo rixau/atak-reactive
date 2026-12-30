@@ -434,7 +434,7 @@ Every plugin has domain-specific data beyond markers and CoT. Custom bridges exp
 
 **Example: Platform Simulator** — a plugin that spawns simulated aircraft tracks with configurable orbits.
 
-Java side — expose your domain logic:
+Java side — expose your domain logic. A quick read is an ordinary `@JavascriptInterface` method; anything that can take a while is an `@AsyncBridgeMethod` (see [Slow methods](#slow-methods)):
 
 ```java
 public class PlatformSimBridge {
@@ -451,8 +451,9 @@ public class PlatformSimBridge {
         return simulator.getAllAsJson();
     }
 
-    @JavascriptInterface
-    public String startSimulation(String configJson) {
+    // Downloads terrain for the orbit first. Returns the new platform's UID.
+    @AsyncBridgeMethod(timeoutMillis = 60_000)
+    public String startSimulation(String configJson) throws IOException, JSONException {
         return simulator.start(new JSONObject(configJson));
     }
 
@@ -479,41 +480,94 @@ JS reaches it as `window._platformSim`: the name you pass, with a leading unders
 
 - **The name is explicit.** The old `addBridge(bridge)` named a bridge after its class, which ignores the package (`com.a.Bridge` and `com.b.Bridge` both became `_bridge`) and changes in release builds, where ProGuard renames the class and `_myBridge` turns into something like `_ck`. It still works but is deprecated.
 - **Names must be unique per view.** A generic name like `bridge` is easy to collide on, so pick something specific. Registering a name that another bridge on the same view already has throws `IllegalArgumentException`, as does `atak`, which is the built-in bridge. Names are letters, digits and underscores, starting with a letter.
-- **Add bridges before the page loads**, i.e. before the panel is first shown (or before the first `onResume()` of a `ReactiveWebView`). WebView only exposes a bridge to pages loaded after it was added, so a later `addBridge` takes effect on the next page load, not the current one.
+- **Add bridges before the page loads**, i.e. before the panel is first shown (or before the first `onResume()` of a `ReactiveWebView`). WebView only exposes a bridge to pages loaded after it was added, so a later `addBridge` takes effect on the next page load, not the current one. That goes for its async methods too.
 - **Emit through the view.** Hold the view as a `JsEventTarget` (both `ReactiveDropDown` and `ReactiveWebView` are one) and call `view.emitToJs(event, json)` rather than keeping a `BridgeEventEmitter`: the emitter is replaced when the WebView is rebuilt after a renderer crash, and events sent to the old one are lost.
 
-React side — same reactive pattern as built-in hooks:
+React side — write one typed file per bridge. It declares `window._platformSim`, does the JSON parsing, and exports plain typed functions:
+
+```ts
+// web/src/bridges/platformSim.ts
+import { on, off, type AsyncBridgeMethod, type AtakEventName } from '@atak-reactive/sdk';
+
+export interface SimPlatform {
+  uid: string;
+  callsign: string;
+  altitude: number;
+  speed: number;
+}
+
+export interface SimConfig {
+  lat: number;
+  lng: number;
+  altitude: number;
+  orbit: 'racetrack' | 'circle';
+  speed: number;
+}
+
+declare global {
+  interface Window {
+    _platformSim?: {
+      getActivePlatforms(): string;
+      startSimulation: AsyncBridgeMethod<[configJson: string]>;
+      stopSimulation(uid: string): void;
+    };
+  }
+}
+
+export function getPlatforms(): SimPlatform[] {
+  return JSON.parse(window._platformSim!.getActivePlatforms()) as SimPlatform[];
+}
+
+/** Resolves with the new platform's UID. */
+export function startSimulation(config: SimConfig): Promise<string> {
+  return window._platformSim!.startSimulation(JSON.stringify(config));
+}
+
+export function stopSimulation(uid: string): void {
+  window._platformSim!.stopSimulation(uid);
+}
+
+/** Returns the unsubscribe function. */
+export function onPlatformUpdated(fn: (p: SimPlatform) => void): () => void {
+  // on() is typed for the built-in events, so your own need a cast.
+  const event = 'platformUpdated' as AtakEventName;
+  on(event, fn as never);
+  return () => off(event, fn as never);
+}
+```
+
+Components import those functions, and never touch `window._platformSim` or JSON:
 
 ```tsx
-import { on, off } from '@atak-reactive/sdk';
+import { useEffect, useState } from 'react';
+import { getPlatforms, onPlatformUpdated, startSimulation, type SimPlatform } from './bridges/platformSim';
 
-function usePlatforms(): SimPlatform[] {
+function usePlatforms() {
   const [platforms, setPlatforms] = useState<SimPlatform[]>([]);
 
   useEffect(() => {
-    setPlatforms(JSON.parse(window._platformSim.getActivePlatforms()));
-    const handler = (p: SimPlatform) =>
-      setPlatforms(prev => prev.map(x => x.uid === p.uid ? p : x));
-    on('platformUpdated', handler);
-    return () => off('platformUpdated', handler);
+    setPlatforms(getPlatforms());
+    return onPlatformUpdated(p =>
+      setPlatforms(prev => [...prev.filter(x => x.uid !== p.uid), p]));
   }, []);
 
   return platforms;
 }
 
-function PlatformSimulator() {
+export function PlatformSimulator() {
   const platforms = usePlatforms();
+  const [error, setError] = useState('');
 
   const launch = () => {
-    window._platformSim.startSimulation(JSON.stringify({
-      lat: 38.89, lng: -77.03, altitude: 5000,
-      orbit: 'racetrack', speed: 120,
-    }));
+    setError('');
+    startSimulation({ lat: 38.89, lng: -77.03, altitude: 5000, orbit: 'racetrack', speed: 120 })
+      .catch((e: Error) => setError(e.message));
   };
 
   return (
     <div>
       <button onClick={launch}>Launch Platform</button>
+      {error && <p>{error}</p>}
       {platforms.map(p => (
         <div key={p.uid}>{p.callsign} — {p.altitude}ft — {p.speed}kts</div>
       ))}
@@ -523,6 +577,34 @@ function PlatformSimulator() {
 ```
 
 The simulation engine stays in Java. The config form and live status list are React. Simulated tracks also appear on the ATAK map as CoT items, visible via `useMapItems()`.
+
+### Slow methods
+
+A `@JavascriptInterface` method **blocks the page until it returns**: it can't draw, scroll, take taps or handle back, and `await` doesn't change that. Other panels stop too, because WebViews in one app share a renderer. So use one only for work that returns straight away, and mark anything that waits on the network, a large file or a lock with `@AsyncBridgeMethod` **instead**. The page's call returns a promise at once and the method runs on a background thread:
+
+```java
+@AsyncBridgeMethod(timeoutMillis = 60_000)  // default 30 s, at most 10 min
+public String load(String id) throws IOException {
+    HttpURLConnection c = (HttpURLConnection) new URL(BASE + id).openConnection();
+    c.setConnectTimeout(5_000);
+    c.setReadTimeout(20_000);
+    try (InputStream in = c.getInputStream()) {
+        return readText(in);
+    }
+}
+```
+
+- **Set the network's own timeouts**, as above. When `timeoutMillis` runs out the promise rejects and the thread is interrupted, but an interrupt doesn't stop a blocking socket read, so the thread stays busy until the read ends.
+- **Four calls run at a time**, across all of your plugin's panels. The rest wait, and the wait counts towards their timeout, so four stuck calls block every other one. A page can have 64 calls pending; past that, or once 256 are waiting for a thread, a call rejects at once.
+- **Calls can overlap.** They run on different threads and finish in any order, so guard state they share. ATAK's UI still has to be changed on the main thread.
+- **Arguments** are `String`, `boolean`, numbers and their boxes; **results** are those, `char` (a one-character string) or `void`. Pass anything else as JSON. `null` and `undefined` arrive as `null` for a `String` or a box. Fractions are cut off for integer types. The wrong number of arguments, an object, `NaN`, a missing number or one that doesn't fit rejects.
+- **If the method throws**, the promise rejects with an `Error` whose message is the exception's `toString()`. Logcat gets the method and the exception's class, not its message.
+- **Results arrive while the panel is closed or covered**, unlike events. But a reload cancels the calls of the page before it, and so does opening a `ReactiveDropDown` through its broadcast, which reloads the page. Destroying the view cancels them too.
+- **The page needs the SDK**, which adds the promise functions when it is imported. If your bridge file imports only its types, add `import '@atak-reactive/sdk';`. In a browser there is no `window._platformSim` at all.
+- `addBridge` throws `IllegalArgumentException` if an async method also has `@JavascriptInterface` or shares its name with one that does, is overloaded, static or not public, or uses other types. The mark isn't inherited: an override needs its own.
+- **Release builds** need a keep rule, because the page calls the method by name. The AAR brings it. If you compile the bridge source into your plugin instead, or already ran `init` with an older CLI, run `npx @atak-reactive/cli init` again to add it to `proguard-gradle.txt`.
+
+The example app's Home tab has a 5-second call to try: [ReportsBridge.java](example/app/src/main/java/dev/atakreactive/example/ReportsBridge.java), [reports.ts](example/web/src/bridges/reports.ts) and [SlowCallDemo.tsx](example/web/src/SlowCallDemo.tsx).
 
 ## Embedded Views (ReactiveWebView)
 
@@ -621,7 +703,7 @@ ReactiveDropDown screen = new ReactiveDropDown(mapView, ctx, "web/index.html")
         .setAllowedOrigins("https://maps.example.com");
 ```
 
-**Every page and iframe from an allowed origin can call the bridge**, just as your own pages can: it can read positions, send CoT and use your custom bridges. It can also redirect an iframe or a form to a further site, which the panel can't always stop. Only allow sites you trust with that. `setAllowedOrigins("*")` turns the lock off and gives the bridge to anything that loads.
+**Every page and iframe from an allowed origin can call the bridge**, just as your own pages can: it can read positions, send CoT and use your custom bridges, async methods included. It can also redirect an iframe or a form to a further site, which the panel can't always stop. Only allow sites you trust with that. `setAllowedOrigins("*")` turns the lock off and gives the bridge to anything that loads.
 
 An origin is `http` or `https`, a host and an optional port, with nothing after it. Anything else throws `IllegalArgumentException`, as do wildcards, IPv6 addresses and hosts with an underscore. Call it before the dropdown is first shown, or before the first `onResume()` of a `ReactiveWebView`; once the page has loaded it throws `IllegalStateException`.
 

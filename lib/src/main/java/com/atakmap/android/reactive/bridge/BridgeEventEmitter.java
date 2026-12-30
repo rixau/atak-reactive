@@ -385,6 +385,14 @@ public class BridgeEventEmitter {
     }
 
     /**
+     * Run a script in the page now, attached or not. Main thread. For results of
+     * async bridge calls: unlike an event, each has a promise waiting for it.
+     */
+    void evaluate(String script) {
+        webView.evaluateJavascript(script, null);
+    }
+
+    /**
      * Send an event to the page. Safe from any thread.
      *
      * While the WebView is detached from its window the event is dropped, not

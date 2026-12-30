@@ -409,6 +409,56 @@ describe.skipIf(isWin)('init — generated Gradle and config', () => {
   });
 });
 
+describe.skipIf(isWin)('init — R8 keep rules (#120)', () => {
+  const OWN = '-keep class com.example.Mine { *; }';
+  const JS_RULE = '-keepclassmembers class * {\n    @android.webkit.JavascriptInterface *;\n}\n';
+  const ASYNC_RULE = '@com.atakmap.android.reactive.AsyncBridgeMethod <methods>;';
+
+  function project(proguard: string) {
+    const fx = makeFixture();
+    const file = join(fx.root, 'app', 'proguard-gradle.txt');
+    writeFileSync(file, proguard);
+    return { fx, read: () => readFileSync(file, 'utf-8') };
+  }
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  it('adds both rules to a new project, once', () => {
+    const { fx, read } = project(OWN); // no newline at the end
+    expect(runCli(fx, ['init', '--dry-run']).out).toContain('+ Add AsyncBridgeMethod keep rule');
+    expect(read()).toBe(OWN);
+
+    runCli(fx, ['init']);
+    const first = read();
+    expect(first.startsWith(`${OWN}\n`)).toBe(true);
+    expect(count(first, '@android.webkit.JavascriptInterface *;')).toBe(1);
+    expect(count(first, ASYNC_RULE)).toBe(1);
+    expect(first).toContain('-keepattributes RuntimeVisibleAnnotations,AnnotationDefault');
+
+    expect(runCli(fx, ['init']).out).toContain('Proguard rules already present');
+    expect(read()).toBe(first);
+  });
+
+  it('adds only the async rule to a project set up before it existed', () => {
+    const before = `${OWN}\n${JS_RULE}`;
+    const { fx, read } = project(before);
+    const out = runCli(fx, ['init', '--dry-run']).out;
+    expect(out).toContain('✓ JavascriptInterface keep rule already present');
+    expect(out).toContain('+ Add AsyncBridgeMethod keep rule');
+
+    runCli(fx, ['init']);
+    expect(read().startsWith(before)).toBe(true);
+    expect(count(read(), '@android.webkit.JavascriptInterface')).toBe(1);
+    expect(count(read(), ASYNC_RULE)).toBe(1);
+  });
+
+  it("leaves a developer's own async rule alone", () => {
+    const own = `${JS_RULE}-keep class * { @com.atakmap.android.reactive.AsyncBridgeMethod *; }\n`;
+    const { fx, read } = project(own);
+    runCli(fx, ['init']);
+    expect(read()).toBe(own);
+  });
+});
+
 describe.skipIf(isWin)("init — Vite's types for main.tsx (#132)", () => {
   const templateSrc = new URL('./templates/web/src/', import.meta.url);
   const MAIN = readFileSync(new URL('main.tsx', templateSrc), 'utf-8');

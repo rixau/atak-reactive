@@ -3,3 +3,10 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface *;
 }
+
+# atak-reactive: Keep AsyncBridgeMethod methods, which the page calls by name
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+-keep @interface com.atakmap.android.reactive.AsyncBridgeMethod { *; }
+-keepclassmembers class * {
+    @com.atakmap.android.reactive.AsyncBridgeMethod <methods>;
+}
