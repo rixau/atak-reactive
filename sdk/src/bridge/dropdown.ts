@@ -7,6 +7,12 @@ function getBridge(): NativeBridge {
 
 export type DropdownDimension = 'third' | 'half' | 'full';
 
+/**
+ * Resize the dropdown panel. The resize is queued. `getDropdownSize()` returns the
+ * requested size straight away; `useDropdownSize()` and the `dropDownSizeChanged`
+ * event report the size once ATAK has applied it. A no-op inside a ReactiveWebView,
+ * where `getDropdownSize()` always returns 0.5 x 1.0.
+ */
 export function setDropdownSize(
   width: DropdownDimension,
   height: DropdownDimension,
@@ -19,6 +25,11 @@ export function getDropdownSize(): { width: number; height: number } {
   return JSON.parse(raw) as { width: number; height: number };
 }
 
+/**
+ * Show or hide ATAK's nav buttons. The change is queued, so `getNavVisible()` straight
+ * afterwards can return the old value. `useNavVisible()` and the `navVisible` event
+ * report the change once it is applied.
+ */
 export function setNavVisible(visible: boolean): void {
   getBridge().setNavVisible(visible);
 }

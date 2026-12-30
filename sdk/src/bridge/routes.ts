@@ -15,6 +15,10 @@ function getBridge(): NativeBridge {
 
 const managedRouteUids = new Set<string>();
 
+/**
+ * Create a route and return its UID. The route is added to the map shortly after this
+ * returns; `useMapItems()` updates once it is there.
+ */
 export function addRoute(options: RouteOptions): string | null {
   const raw = getBridge().addRoute(JSON.stringify(options));
   if (raw === 'null') return null;
@@ -22,6 +26,12 @@ export function addRoute(options: RouteOptions): string | null {
   return raw;
 }
 
+/**
+ * Update a route's title, color, method or direction.
+ *
+ * `true` means the route was found and the change was queued, not that it has been
+ * applied. `useMapItems()` updates once it has.
+ */
 export function updateRoute(
   uid: string,
   options: RouteUpdateOptions,
@@ -29,6 +39,12 @@ export function updateRoute(
   return getBridge().updateRoute(uid, JSON.stringify(options)) === 'true';
 }
 
+/**
+ * Add a waypoint to a route.
+ *
+ * `true` means the route was found and the change was queued, not that it has been
+ * applied. `useMapItems()` updates once it has.
+ */
 export function addWaypoint(
   routeUid: string,
   options: WaypointOptions,
@@ -38,6 +54,12 @@ export function addWaypoint(
   );
 }
 
+/**
+ * Remove a waypoint from a route.
+ *
+ * `true` means the route was found and the change was queued. It is also `true` when
+ * the route has no such waypoint.
+ */
 export function removeWaypoint(
   routeUid: string,
   waypointUid: string,
@@ -45,11 +67,24 @@ export function removeWaypoint(
   return getBridge().removeWaypoint(routeUid, waypointUid) === 'true';
 }
 
+/**
+ * Remove a route and its waypoints.
+ *
+ * `true` means the route was found and the change was queued, not that it has been
+ * applied. `useMapItems()` updates once it has.
+ */
 export function removeRoute(uid: string): boolean {
   managedRouteUids.delete(uid);
   return getBridge().removeRoute(uid) === 'true';
 }
 
+/**
+ * Start navigating a route.
+ *
+ * `true` means the route was found and the start was queued, so `getNavigationState()`
+ * straight afterwards can still be inactive. `useNavigationState()` updates once
+ * navigation has started.
+ */
 export function startNavigation(
   routeUid: string,
   options?: { startIndex?: number },
@@ -60,6 +95,10 @@ export function startNavigation(
   );
 }
 
+/**
+ * Stop active navigation. The stop is queued, so `getNavigationState()` straight
+ * afterwards can still be active. `useNavigationState()` updates once it has stopped.
+ */
 export function stopNavigation(): boolean {
   return getBridge().stopNavigation() === 'true';
 }
