@@ -314,6 +314,26 @@ ATAK needs the answer to a back press immediately, so the bridge cannot ask the 
 whether it handled it. Mounting a handler is the answer given ahead of time: keep it
 mounted (or `enabled`) only while there is something to go back from.
 
+**Quick presses.** Each press is one step back, however close together they are. State your
+handler sets is rendered before the next press is looked at (it runs inside React's
+`flushSync`, which is why `react-dom` is a peer dependency), and a press that arrives after
+the last handler has gone goes on to router history or closes the panel. In a
+`ReactiveWebView`, closing the panel is up to the host: see
+[`setOnBackPressUnused`](#embedded-views-reactivewebview). Two limits:
+
+- Anything the handler starts and leaves to finish later (`history.back()`, a router's
+  `navigate()`, `startTransition`) is not covered. The handler stays mounted until it lands,
+  and a second quick press runs it again. A view that is its own route needs no handler:
+  back already leaves it.
+- If the handler throws while it is still mounted, the press counts as not handled and takes
+  the next step back.
+
+**A page that hangs.** If a press gets no answer from the page for 3 seconds, the next press
+closes the panel. A page that was only slow still gets the presses made while it was busy.
+Reopening the panel after a real hang (an endless loop, say) may show a blank or frozen page
+until ATAK is restarted: the new page can share its WebView renderer process with the hung one,
+and the bridge does not kill that process because ATAK and other plugins may be using it too.
+
 ## Events
 
 | Event | Payload | Description |
@@ -328,7 +348,7 @@ mounted (or `enabled`) only while there is something to go back from.
 | `dropDownVisible` | `boolean` | Dropdown panel shown/hidden |
 | `dropDownClose` | `{}` | Dropdown panel closed |
 | `dropDownSizeChanged` | `{ width, height }` | Dropdown panel resized |
-| `backPressed` | `{}` | Android back pressed while a `useBackHandler` is mounted |
+| `backPressed` | `{ id }` | Android back pressed while a `useBackHandler` is mounted |
 | `navVisible` | `boolean` | ATAK nav buttons shown/hidden |
 | `preferenceChanged` | `{ key, value }` | Any ATAK preference changed. `value` is always a string (`"true"`, `"42"`, …) or `null` once removed |
 | `radialMenuChanged` | `{ open, item }` | Radial menu opened or closed on an item |
@@ -520,13 +540,19 @@ ReactiveWebView view = new ReactiveWebView(mapView, ctx, "web/index.html");
 view.addBridge("platformSim", new PlatformSimBridge(simulator, view));
 ```
 
-**Back button:** ATAK delivers back presses to your receiver, not the view. Hand them to the view so it can go back in router history or run a `useBackHandler`. It returns `false` when it has nowhere to go back to, or when it isn't on screen (a React tab that isn't selected), and ATAK then closes the panel:
+**Back button:** ATAK delivers back presses to your receiver, not the view. Hand them to the view so it can go back in router history or run a `useBackHandler`. It returns `false` when it has nowhere to go back to, when the page has stopped responding, or when it isn't on screen (a React tab that isn't selected), and ATAK then closes the panel:
 
 ```java
 @Override
 protected boolean onBackButtonPressed() {
     return reactTab != null && reactTab.handleBack();
 }
+```
+
+`handleBack()` has to answer before the page has seen the press, so it can return `true` for one the page then has no use for: the second of two quick presses, when the first closed the last `useBackHandler`. Say what to do with those when you create the view, or they are lost. It is usually what happens when `handleBack()` returns `false`:
+
+```java
+reactTab.setOnBackPressUnused(this::closeDropDown);
 ```
 
 **Lifecycle:** Call `onResume()` when the view becomes visible, `onPause()` when hidden, and `destroy()` once you are done with the view — from `onDropDownClose()` if you rebuild it on each open (as above), otherwise from `disposeImpl()`. Teardown is yours to drive: detaching the view only pauses it and unhooks its listeners, because ATAK detaches and re-attaches a retained panel's view on its own, and the view restores itself when it comes back — events are dropped while it is detached and the stores re-sync on reattach (see [While a panel is closed or detached](#while-a-panel-is-closed-or-detached)). `useDropdownSize()` and `useDropdownVisible()` return defaults in embedded views — they only update inside `ReactiveDropDown`.

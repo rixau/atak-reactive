@@ -37,3 +37,16 @@ export function closeDropdown(): void {
 export function setBackHandlerEnabled(enabled: boolean): void {
   getBridge().setBackHandlerEnabled?.(enabled);
 }
+
+/**
+ * Internal: tells Java that this page answers its back presses, so that silence
+ * means it is hung. Optional: absent on bridges at or below 0.6.0.
+ */
+export function enableBackPressAnswers(): void {
+  getBridge().enableBackPressAnswers?.();
+}
+
+/** Internal: tells Java whether a back press sent to the page was used. */
+export function answerBackPress(id: number, handled: boolean): void {
+  getBridge().answerBackPress?.(id, handled);
+}

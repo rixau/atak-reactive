@@ -45,6 +45,10 @@ export interface NativeBridge {
   closeDropdown?(): void;
   /** Absent on bridges at or below 0.4.0. */
   setBackHandlerEnabled?(enabled: boolean): void;
+  /** Absent on bridges at or below 0.6.0. */
+  enableBackPressAnswers?(): void;
+  /** Absent on bridges at or below 0.6.0. */
+  answerBackPress?(id: number, handled: boolean): void;
   setMarkerIcon(uid: string, optionsJson: string): string;
   createMapGroup(name: string, parentName: string): string;
   removeMapGroup(name: string): string;

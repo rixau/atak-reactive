@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.view.View;
 import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
@@ -84,6 +85,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      * stays on about:blank — see the mapView.post(...) block in the constructor.
      */
     private boolean pendingResume = false;
+    /** The host's action for a back press the page turned out not to use. UI thread. */
+    private Runnable backPressUnusedAction;
     /**
      * The host's last onResume()/onPause() intent, replayed after ATAK detaches and
      * re-attaches this view behind the host's back. See onAttachedToWindow().
@@ -157,6 +160,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         appPageLoaded = false;
         eventEmitter = new BridgeEventEmitter(webView);
         bridge = new AtakBridge(mapView, eventEmitter);
+        bridge.setOnBackPressUnused(this::onBackPressUnused);
         // No setDropDown() — dropdown sizing hooks and closeDropdown() will
         // no-op/return defaults
         webView.addJavascriptInterface(bridge, "_atak");
@@ -442,12 +446,47 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      *   }
      * </pre>
      *
-     * @return true if the page used the press; false when it has nowhere left to go
-     *         back to, so the host can go back itself or let ATAK close the panel
+     * A press goes to the page's useBackHandler before the page can say whether
+     * the handler is still there, so true can turn out to be wrong. Set
+     * {@link #setOnBackPressUnused} as well, or such a press is lost.
+     *
+     * @return true if the press was taken; false when there is nowhere left to go
+     *         back to or the page has stopped responding, so the host can go back
+     *         itself or let ATAK close the panel
      */
     public boolean handleBack() {
         if (destroyed || !isShown()) return false;
-        return BackPress.handle(webView, bridge, eventEmitter, prodUrl, devUrl);
+        return BackPress.handle(webView, bridge, eventEmitter);
+    }
+
+    /**
+     * Set what to do with a back press that {@link #handleBack()} returned true
+     * for, but that the page then had no use for and that has no router history to
+     * go back in. It happens when back is pressed twice quickly and the first press
+     * closes the page's last useBackHandler. Do what happens when handleBack()
+     * returns false: usually {@code view.setOnBackPressUnused(this::closeDropDown)}
+     * in the host receiver.
+     *
+     * Runs on the UI thread, at most once per press, and never once the view has
+     * been hidden, detached or destroyed since the press.
+     *
+     * @param action the action, or null for none
+     * @return this, for chaining
+     */
+    public ReactiveWebView setOnBackPressUnused(Runnable action) {
+        backPressUnusedAction = action;
+        return this;
+    }
+
+    private void onBackPressUnused() {
+        if (destroyed || webView == null || !isShown()) return;
+        if (BackPress.goBack(webView)) return;
+        if (backPressUnusedAction != null) {
+            backPressUnusedAction.run();
+        } else {
+            Log.w(TAG, "Back press lost: the page did not use it and the host has not "
+                    + "called setOnBackPressUnused()");
+        }
     }
 
     /**
@@ -495,6 +534,19 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         }
         if (hostResumed) {
             onResume();
+        }
+    }
+
+    /**
+     * A back press the page has not answered is dropped once this view is hidden,
+     * by the host or along with a parent (a tab switch): the answer must not go
+     * back or close anything when the view is shown again.
+     */
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE && bridge != null) {
+            bridge.getBackPresses().clear();
         }
     }
 
@@ -820,6 +872,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             Log.d(TAG, "Loading: " + url);
+            // The page they were sent to is gone.
+            if (bridge != null) bridge.getBackPresses().clear();
             super.onPageStarted(view, url, favicon);
         }
 
