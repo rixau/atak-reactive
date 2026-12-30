@@ -193,10 +193,10 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `setNavVisible(visible)` | Show or hide ATAK's nav buttons. |
 | `getNavVisible()` | Whether ATAK's nav buttons are visible. |
 | `closeDropdown()` | Close the dropdown panel. No-op in a `ReactiveWebView`. |
-| `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. |
-| `setItemMetaDouble(uid, key, value)` | Write double metadata. |
-| `setItemMetaBool(uid, key, value)` | Write boolean metadata. |
-| `getItemMeta(uid, key)` | Read metadata from any map item. |
+| `setItemMeta(uid, key, value)` | Write string metadata on any map item. Triggers reactive update. Queued: see [Writes are queued](#writes-are-queued). |
+| `setItemMetaDouble(uid, key, value)` | Write double metadata. Queued. |
+| `setItemMetaBool(uid, key, value)` | Write boolean metadata. Queued. |
+| `getItemMeta(uid, key)` | Read string metadata from any map item. Cannot read values written as double or boolean. |
 | `sendCot(event, dispatch)` | Send a CoT message. Dispatch: `'external'`, `'internal'`, or `'both'`. |
 | `sendCotToContacts(event, uids)` | Unicast CoT to specific contacts. |
 | `sendBroadcast(action, extras?)` | Send an ATAK internal broadcast. |
@@ -239,6 +239,51 @@ Renaming the Java package fixes both. Changing only `applicationId` does not —
 | `removeGeofence(shapeUid)` | Remove a geofence from a shape. |
 | `dismissGeofenceAlert(fenceUid, itemUid)` | Dismiss a geofence alert. |
 | `on(event, fn)` / `off(event, fn)` | Low-level event subscribe/unsubscribe. |
+
+### Writes are queued
+
+Functions that change the map or ATAK's UI hand the work to ATAK's UI thread and return
+before it is done. A returned `true` means **accepted**: the item was found and the change
+was queued. It does not mean the change was applied. Reads don't wait for the queue, so
+reading straight after a write can return the old value:
+
+```ts
+setItemMeta(uid, 'status', 'complete'); // true: accepted
+getItemMeta(uid, 'status');             // may still be the old value
+```
+
+This is expected, not a bug in your plugin; [#13](https://github.com/rixau/atak-reactive/issues/13) tracks changing it. To see the applied
+value, read it again when the map item stream reports a change:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { getItemMeta, useMapItems } from '@atak-reactive/sdk';
+
+function ItemStatus({ uid }: { uid: string }) {
+  const items = useMapItems(); // a new array after every map item change
+  const [status, setStatus] = useState<string | null>(null);
+  useEffect(() => setStatus(getItemMeta(uid, 'status')), [items, uid]);
+  return <span>{status}</span>;
+}
+```
+
+Use `useMapItems()` for this, not `useMapItem(uid)`, which doesn't re-render when only
+metadata changed. An update can come from some other change, so check the value rather
+than assuming the first update is yours.
+
+| After | Read straight away | Applied value |
+|-------|--------------------|---------------|
+| Marker, shape and route changes | Can be the old state | `useMapItems()` |
+| `setNavVisible()` | `getNavVisible()` can be the old value | `useNavVisible()` |
+| `setDropdownSize()` | `getDropdownSize()` is the requested size | `useDropdownSize()` |
+| `startNavigation()`, `stopNavigation()` | `getNavigationState()` can be the old state | `useNavigationState()` |
+| `panTo()` | `getMapCenter()` can be the old center | No event reports it |
+| `setPreference()`, `removePreference()` | `getPreference()` is the new value: these are not queued | |
+
+A new item is not on the map until its own add has run. `updateMarker()`, `updateShape()`,
+`updateRoute()` and the matching removes work straight after the add, but calls that look
+the item up on the map, such as `setItemMeta()` and `createGeofence()`, can fail until
+`useMapItems()` includes it.
 
 ### Reacting to radial menu buttons
 
