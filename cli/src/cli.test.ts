@@ -451,6 +451,17 @@ describe.skipIf(isWin)('init — R8 keep rules (#120)', () => {
     expect(count(read(), ASYNC_RULE)).toBe(1);
   });
 
+  it.each([
+    '-dontwarn android.webkit.JavascriptInterface\n-dontwarn com.atakmap.android.reactive.AsyncBridgeMethod\n',
+    '-keep class android.webkit.JavascriptInterface\n-keep class com.atakmap.android.reactive.AsyncBridgeMethod\n',
+  ])('adds both rules when the file only names the annotation classes: %s', (before) => {
+    const { fx, read } = project(before);
+    runCli(fx, ['init']);
+    expect(read().startsWith(before)).toBe(true);
+    expect(count(read(), '@android.webkit.JavascriptInterface *;')).toBe(1);
+    expect(count(read(), ASYNC_RULE)).toBe(1);
+  });
+
   it("leaves a developer's own async rule alone", () => {
     const own = `${JS_RULE}-keep class * { @com.atakmap.android.reactive.AsyncBridgeMethod *; }\n`;
     const { fx, read } = project(own);

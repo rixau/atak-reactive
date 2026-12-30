@@ -120,13 +120,16 @@ final class AsyncCalls {
                 return method.label + ": " + MAX_PENDING + " async calls are already pending";
             }
             Call call = new Call(p, id, method, args);
+            // Before it starts: a call that is not pending yet can't settle.
+            p.pending.put(id, call);
+            host.post(call.timeout, method.timeoutMillis);
             try {
                 pool.execute(call.task);
             } catch (RejectedExecutionException e) {
+                p.pending.remove(id);
+                host.cancel(call.timeout);
                 return method.label + ": too many async calls are waiting for a thread";
             }
-            p.pending.put(id, call);
-            host.post(call.timeout, method.timeoutMillis);
             return "";
         }
     }
@@ -198,13 +201,15 @@ final class AsyncCalls {
 
         /** @return false if the call has already settled, or its page has gone */
         private boolean settle(boolean ok, String literal) {
+            // Built while the call is still pending: if a huge result runs out of memory
+            // here, run() can still reject the promise.
+            String script = "window.__atakAsync && window.__atakAsync.settle("
+                    + JsStrings.quote(from.token) + ", " + id + ", " + ok + ", " + literal + ")";
             synchronized (AsyncCalls.this) {
                 if (page != from || from.pending.get(id) != this) return false;
                 from.pending.remove(id);
             }
             host.cancel(timeout);
-            String script = "window.__atakAsync && window.__atakAsync.settle("
-                    + JsStrings.quote(from.token) + ", " + id + ", " + ok + ", " + literal + ")";
             host.post(() -> {
                 if (page == from) host.evaluate(script);
             }, 0);

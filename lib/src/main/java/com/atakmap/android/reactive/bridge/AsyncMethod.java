@@ -102,7 +102,10 @@ public final class AsyncMethod {
     private static String problem(Method m, AsyncBridgeMethod mark) {
         if (!Modifier.isPublic(m.getModifiers())) return "must be public";
         if (Modifier.isStatic(m.getModifiers())) return "must not be static";
-        if (m.getName().equals("__proto__")) return "has a name JavaScript reserves";
+        // Setting __proto__ replaces the prototype, and await calls an object's then().
+        if (m.getName().equals("__proto__") || m.getName().equals("then")) {
+            return "has a name JavaScript gives a meaning of its own";
+        }
         if (mark.timeoutMillis() < 1 || mark.timeoutMillis() > MAX_TIMEOUT_MILLIS) {
             return "has timeoutMillis " + mark.timeoutMillis() + "; it must be from 1 to "
                     + MAX_TIMEOUT_MILLIS;
@@ -149,15 +152,19 @@ public final class AsyncMethod {
     }
 
     /** {@code value} as {@code type}, or null if it does not fit. Fractions are cut off for integers. */
-    private static Object convert(Object value, Class<?> type) {
+    static Object convert(Object value, Class<?> type) {
         if (type == String.class) return value instanceof String ? value : null;
         if (type == boolean.class || type == Boolean.class) {
             return value instanceof Boolean ? value : null;
         }
         if (!(value instanceof Number)) return null;
         double d = ((Number) value).doubleValue();
+        // Android's JSON parser accepts NaN and Infinity.
+        if (Double.isNaN(d) || Double.isInfinite(d)) return null;
         if (type == double.class || type == Double.class) return d;
-        if (type == float.class || type == Float.class) return (float) d;
+        if (type == float.class || type == Float.class) {
+            return Float.isInfinite((float) d) ? null : (float) d;
+        }
         // (long) d stops at the ends of long's range. 2^63 is the first double past it.
         if (d < Long.MIN_VALUE || d >= 0x1p63) return null;
         long n = value instanceof Long ? (Long) value : (long) d;

@@ -20,7 +20,8 @@ import java.lang.annotation.Target;
  * Use it instead of {@code @JavascriptInterface}, not with it. The method must be
  * public, not static, and the only marked method of its name. It takes
  * {@code String}, {@code boolean}, the numeric primitives and their boxes, and
- * returns those, {@code char} or {@code void}; pass anything else as JSON. The mark
+ * returns those, {@code char} or {@code void}; pass anything else as JSON. Return a
+ * {@code long} that can exceed 2^53 as a String: JavaScript would round it. The mark
  * is not inherited: an override needs its own, and one on an interface method does
  * nothing. addBridge refuses a bridge that breaks these rules.
  *

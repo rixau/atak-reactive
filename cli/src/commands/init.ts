@@ -63,10 +63,11 @@ export default defineConfig({
 
 /**
  * The rules in templates/proguard-snippet.txt, in order, each found by the annotation
- * it keeps. Checked one by one, so a project set up before a rule existed gets just
+ * it keeps. The @ matters: a rule about the annotation class itself keeps no methods.
+ * Checked one by one, so a project set up before a rule existed gets just
  * that one on a re-run.
  */
-const PROGUARD_RULES = ['android.webkit.JavascriptInterface', 'com.atakmap.android.reactive.AsyncBridgeMethod'];
+const PROGUARD_RULES = ['@android.webkit.JavascriptInterface', '@com.atakmap.android.reactive.AsyncBridgeMethod'];
 
 function missingProguardRules(proguard: string): string[] {
   return PROGUARD_RULES.filter((annotation) => !proguard.includes(annotation));

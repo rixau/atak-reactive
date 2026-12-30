@@ -195,7 +195,7 @@ public class AsyncCallsTest {
     public void anExceptionRejectsWithItsTextAndIsLoggedWithoutIt() throws Exception {
         calls.startPage("page1");
         start(1, "fails", "secret");
-        host.awaitPosted(1);
+        finishThreads(); // It is logged after it is posted.
         host.advance(0);
         assertEquals(Collections.singletonList(settled("page1", 1, false,
                 "\"java.lang.IllegalStateException: can\\'t \\\"read\\\" secret\"")), host.scripts);
@@ -218,16 +218,18 @@ public class AsyncCallsTest {
         assertTrue("interrupted", slow.interrupted.await(10, TimeUnit.SECONDS));
 
         slow.release("a");
-        awaitIdle();
+        finishThreads();
         host.advance(0);
         assertEquals("the late result is dropped", rejected, host.scripts);
     }
 
-    private void awaitIdle() throws InterruptedException {
-        for (int i = 0; i < 1000 && pool.getCompletedTaskCount() < pool.getTaskCount(); i++) {
-            Thread.sleep(10);
-        }
-        assertEquals(pool.getTaskCount(), pool.getCompletedTaskCount());
+    /**
+     * Waits until every thread is completely done, logging included. Nothing can be
+     * started after it. The pool's own task counts miss a task that is just starting.
+     */
+    private void finishThreads() throws InterruptedException {
+        pool.shutdown();
+        assertTrue("threads finished", pool.awaitTermination(10, TimeUnit.SECONDS));
     }
 
     @Test
@@ -244,7 +246,7 @@ public class AsyncCallsTest {
                 "\"_slow.work timed out after 1000 ms\"")));
         assertEquals("it gives its place in the queue back", 0, pool.getQueue().size());
         for (int i = 1; i <= AsyncCalls.THREADS; i++) slow.release("busy" + i);
-        awaitIdle();
+        finishThreads();
         assertFalse("it never runs", slow.started.containsKey("waiting"));
     }
 
@@ -282,12 +284,11 @@ public class AsyncCallsTest {
         slow.awaitStarted("running");
         calls.startPage("page2");
         assertTrue("interrupted", slow.interrupted.await(10, TimeUnit.SECONDS));
-        awaitIdle();
+        finishThreads();
         host.advance(5000);
         assertEquals("neither a result nor a timeout", Collections.emptyList(), host.scripts);
         assertEquals("a cancelled call is not a failure", Collections.emptyList(), host.warnings);
         assertEquals("This page is no longer current", start(2, "work", "a"));
-        assertEquals("", calls.call("page2", 1, "_slow", "work", "[\"new\"]"));
     }
 
     @Test
@@ -305,7 +306,7 @@ public class AsyncCallsTest {
         calls.call("page2", 1, "_slow", "work", "[\"new\"]");
         slow.release("late");
         slow.release("new");
-        awaitIdle();
+        finishThreads();
         host.advance(5000);
         assertEquals(Collections.singletonList(settled("page2", 1, true, "\"new\"")), host.scripts);
     }
@@ -321,12 +322,51 @@ public class AsyncCallsTest {
 
         calls.dispose();
         assertTrue("interrupted", slow.interrupted.await(10, TimeUnit.SECONDS));
-        awaitIdle();
+        finishThreads();
         host.advance(5000);
         assertEquals("the WebView is destroyed", Collections.emptyList(), host.scripts);
         assertEquals("{}", calls.startPage("page2"));
         assertEquals("This page is no longer current",
                 calls.call("page2", 1, "_slow", "work", "[\"a\"]"));
+    }
+
+    @Test
+    public void aCallThatFinishesAtOnceStillSettles() {
+        ThreadPoolExecutor inline = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>()) {
+            @Override
+            public void execute(Runnable task) {
+                task.run();
+            }
+        };
+        AsyncCalls c = new AsyncCalls(host, inline);
+        c.setMethods(Collections.singletonMap("_slow", AsyncMethod.of("_slow", slow)));
+        c.startPage("page1");
+        slow.release("a");
+        assertEquals("", c.call("page1", 1, "_slow", "work", "[\"a\"]"));
+        host.advance(0);
+        assertEquals(Collections.singletonList(settled("page1", 1, true, "\"a\"")), host.scripts);
+        assertTrue("no timeout is left behind", host.tasks.isEmpty());
+    }
+
+    @Test
+    public void aReloadWhileACallIsBeingReadRefusesIt() throws Exception {
+        // Looking the bridge up is the last step before the call is started.
+        Map<String, Map<String, AsyncMethod>> methods =
+                new java.util.HashMap<String, Map<String, AsyncMethod>>() {
+            @Override
+            public Map<String, AsyncMethod> get(Object bridge) {
+                calls.startPage("page2");
+                return super.get(bridge);
+            }
+        };
+        methods.put("_slow", AsyncMethod.of("_slow", slow));
+        calls.setMethods(methods);
+        calls.startPage("page1");
+        assertEquals("This page is no longer current", start(1, "work", "a"));
+        finishThreads();
+        assertFalse("it never runs", slow.started.containsKey("a"));
+        assertTrue(host.tasks.isEmpty());
     }
 
     /** After a renderer crash the view disposes its bridge and builds another. */
@@ -343,7 +383,7 @@ public class AsyncCallsTest {
         rebuilt.call("page2", 1, "_slow", "work", "[\"new\"]");
         slow.release("late");
         slow.release("new");
-        awaitIdle();
+        finishThreads();
         host.advance(5000);
         newHost.advance(5000);
         assertEquals(Collections.emptyList(), host.scripts);

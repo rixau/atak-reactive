@@ -2,6 +2,7 @@ package com.atakmap.android.reactive.bridge;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -103,6 +104,10 @@ public class AsyncMethodTest {
         @AsyncBridgeMethod public void __proto__() {}
     }
 
+    static class Then {
+        @AsyncBridgeMethod public void then() {}
+    }
+
     static class NoTimeout {
         @AsyncBridgeMethod(timeoutMillis = 0) public void go() {}
     }
@@ -147,7 +152,8 @@ public class AsyncMethodTest {
         assertRefused(new Static(), "static");
         assertRefused(new PackagePrivate(), "public");
         assertRefused(new Private(), "public");
-        assertRefused(new Proto(), "JavaScript reserves");
+        assertRefused(new Proto(), "a meaning of its own");
+        assertRefused(new Then(), "a meaning of its own");
         assertRefused(new NoTimeout(), "timeoutMillis 0");
         assertRefused(new LongTimeout(), "timeoutMillis 600001");
         assertRefused(new TakesObject(), "takes a java.lang.Object");
@@ -168,6 +174,8 @@ public class AsyncMethodTest {
         @AsyncBridgeMethod public void whole(int i) {}
         @AsyncBridgeMethod public void small(byte b) {}
         @AsyncBridgeMethod public void big(long l) {}
+        @AsyncBridgeMethod public void single(float f) {}
+        @AsyncBridgeMethod public void real(double d) {}
         @AsyncBridgeMethod public void flag(boolean z) {}
         @AsyncBridgeMethod public void none() {}
     }
@@ -200,12 +208,22 @@ public class AsyncMethodTest {
                 {"text", "[{}]"}, {"text", "[[]]"}, {"text", "[1]"},
                 {"whole", "[null]"}, {"whole", "[\"1\"]"}, {"whole", "[true]"}, {"whole", "[{}]"},
                 {"whole", "[2147483648]"}, {"small", "[128]"}, {"big", "[1e19]"},
+                {"single", "[1e300]"}, {"single", "[-1e300]"}, {"real", "[1e999]"},
                 {"flag", "[null]"}, {"flag", "[1]"}, {"text", "nonsense"},
         };
         for (String[] c : bad) {
             String message = assertThrows(c[0] + c[1], IllegalArgumentException.class,
                     () -> args(c[0], c[1])).getMessage();
             assertTrue(message, message.startsWith("_x." + c[0]));
+        }
+    }
+
+    /** Android's parser reads these from a page that skips the SDK; the one here does not. */
+    @Test
+    public void nonFiniteNumbersFitNothing() {
+        for (Class<?> type : new Class<?>[] {int.class, Long.class, float.class, double.class}) {
+            assertNull(AsyncMethod.convert(Double.NaN, type));
+            assertNull(AsyncMethod.convert(Double.NEGATIVE_INFINITY, type));
         }
     }
 
