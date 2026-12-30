@@ -61,7 +61,7 @@ npx @atak-reactive/cli dev serve     # tunnel + dev server, don't touch the APK
 | `dev serve` | no | yes | yes |
 | `vite` directly (in `web/`) | no | **no** | yes |
 
-Use `dev serve` to restart the dev server: `dev` removes the `adb reverse` tunnel when it exits, and running Vite by hand does not re-open it, so the device would have no route to the server.
+Use `dev serve` to restart the dev server: `dev` removes the `adb reverse` tunnel when it exits, and running Vite by hand does not re-open it, so the device would have no route to the server. In a debug build, an open panel shows "Dev server not running" while the server is down and loads the app by itself once it is back; release builds never contact the server.
 
 Use `dev install` when native code changed but a server is already running. Worth avoiding otherwise — **reinstalling a plugin APK resets ATAK's per-plugin "load" setting**, so you may need to re-enable the plugin in ATAK's Plugins manager afterwards.
 
