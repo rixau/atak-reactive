@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createServer } from 'net';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'fs';
 import { join } from 'path';
 import { makeFixture, runCli, testPort, BUILT_CLI_VERSION, type Fixture } from './__testkit.js';
 
@@ -446,14 +446,61 @@ describe.skipIf(isWin)("init — Vite's types for main.tsx (#132)", () => {
   });
 
   it.each([
-    ['another .d.ts references vite/client', { 'types/env.d.ts': VITE_ENV }],
-    ['a tsconfig lists vite/client', { 'tsconfig.app.json': '{"compilerOptions":{"types":["vite/client"]}}' }],
+    ['another .d.ts references vite/client', { 'src/types/env.d.ts': VITE_ENV }],
+    ['tsconfig.app.json lists vite/client', { 'tsconfig.app.json': '{"compilerOptions":{"types":["vite/client"]}}' }],
     ['a .d.ts declares ImportMeta', { 'src/env.d.ts': 'interface ImportMeta { env: { DEV: boolean } }\n' }],
     ['main.tsx does not use import.meta.env', { 'src/main.tsx': 'export {};\n' }],
   ])('adds nothing when %s', (_name, files) => {
     const { fx, viteEnv } = existingProject(files);
     expect(runCli(fx, ['init']).out).not.toContain('vite-env.d.ts');
     expect(existsSync(viteEnv)).toBe(false);
+  });
+
+  it.each([
+    ['a .d.ts outside src', { 'types/env.d.ts': VITE_ENV }],
+    ['tsconfig.node.json', { 'tsconfig.node.json': '{"compilerOptions":{"types":["vite/client"]},"include":["vite.config.ts"]}' }],
+    ['a comment', { 'src/a.ts': '// see vite/client\nexport {};\n', 'tsconfig.json': '{\n  // "types": ["vite/client"]\n}' }],
+    ['an ImportMeta without env', { 'src/env.d.ts': 'interface ImportMeta { custom: string }\n' }],
+  ])('still adds it when vite/client is only in %s', (_name, files) => {
+    const { fx, viteEnv } = existingProject(files);
+    runCli(fx, ['init']);
+    expect(existsSync(viteEnv)).toBe(true);
+  });
+
+  it('skips links it cannot read', () => {
+    const { fx, viteEnv } = existingProject();
+    const src = join(fx.root, 'web', 'src');
+    symlinkSync('user@host.123', join(src, '.#main.tsx')); // an Emacs lock
+    mkdirSync(join(fx.root, 'shared'));
+    symlinkSync(join(fx.root, 'shared'), join(src, 'api.ts'));
+    const r = runCli(fx, ['init']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('Already on');
+    expect(existsSync(viteEnv)).toBe(true);
+  });
+
+  it.each(['re-run', 'scaffold'])('does not write through a dangling vite-env.d.ts (%s)', (path) => {
+    const { fx, viteEnv } = existingProject();
+    if (path === 'scaffold') {
+      rmSync(join(fx.root, 'web', 'package.json'));
+      writeFileSync(join(fx.root, 'app', 'build.gradle'), 'android {\n}\n');
+    }
+    const target = join(fx.root, 'elsewhere.d.ts');
+    symlinkSync(target, viteEnv);
+    const r = runCli(fx, ['init']);
+    expect(r.status, r.out).toBe(0);
+    expect(existsSync(target)).toBe(false);
+    expect(lstatSync(viteEnv).isSymbolicLink()).toBe(true);
+    expect(r.out).toContain('/// <reference types="vite/client" />');
+  });
+
+  it('says what a kept vite-env.d.ts needs when scaffolding around it', () => {
+    const fx = makeFixture({ withWeb: false });
+    mkdirSync(join(fx.root, 'web', 'src'), { recursive: true });
+    writeFileSync(join(fx.root, 'web', 'src', 'vite-env.d.ts'), '// mine\n');
+    for (const args of [['init', '--dry-run'], ['init']]) {
+      expect(runCli(fx, args).out).toContain('web/src/vite-env.d.ts: /// <reference types="vite/client" />');
+    }
   });
 
   it('leaves an existing vite-env.d.ts alone and says what to add', () => {

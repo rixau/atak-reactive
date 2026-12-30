@@ -29,6 +29,15 @@ chmod +x "$W/bin/npm"
 (cd "$W/plugin" && ATAK_REACTIVE_NO_UPDATE_CHECK=1 PATH="$W/bin:$PATH" node "$W/package/dist/index.cjs" init)
 
 cd "$W/plugin/web"
+# The next step replaces these two entries, so check what a user would get first.
+check_dep() { # <section> <package>
+    local want got
+    want="^$(tar -xzOf "$W/$2.tgz" package/package.json | node -p 'JSON.parse(fs.readFileSync(0, "utf8")).version')"
+    got="$(node -p 'JSON.parse(fs.readFileSync("package.json", "utf8"))[process.argv[1]]?.[process.argv[2]]' "$1" "@atak-reactive/$2")"
+    [ "$got" = "$want" ] || { echo "::error::The scaffolded package.json has @atak-reactive/$2 '$got' in $1, expected '$want'"; exit 1; }
+}
+check_dep dependencies sdk
+check_dep devDependencies cli
 npm pkg set "dependencies[@atak-reactive/sdk]=file:$W/sdk.tgz" "devDependencies[@atak-reactive/cli]=file:$W/cli.tgz"
 npm install --no-audit --no-fund
 npm run build || { echo "::error::A freshly scaffolded project fails npm run build"; exit 1; }
