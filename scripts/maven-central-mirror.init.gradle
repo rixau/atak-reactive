@@ -1,7 +1,14 @@
-// Gradle init script for CI builds: fetch from Google's public mirror of Maven
-// Central first, and from Maven Central itself only for what the mirror lacks
-// or rate-limits (#116). As with any repository, a mirror that keeps answering
-// 5xx fails the build.
+// Gradle init script for CI builds: look modules up on Google's public mirror of
+// Maven Central first, then on Maven Central itself (#116).
+//
+// The fallback is per module, and only for the lookup: a module whose POM the
+// mirror lacks (404) or rate-limits (429) comes from Maven Central. Gradle takes
+// a jar from the repository that supplied its POM, so a jar the mirror then fails
+// to serve fails the build, and so does a mirror that times out or answers 5xx on
+// all three tries.
+//
+// Not for the job that publishes to Maven Central: it holds the signing secrets,
+// and the mirror is unofficial.
 //
 // Maven Central answers 429 to a rate-limited address, and a hosted runner can
 // be limited before the build's first request: then every request fails for as
