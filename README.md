@@ -604,6 +604,33 @@ reactTab.setOnBackPressUnused(this::closeDropDown);
 
 **Lifecycle:** Call `onResume()` when the view becomes visible, `onPause()` when hidden, and `destroy()` once you are done with the view — from `onDropDownClose()` if you rebuild it on each open (as above), otherwise from `disposeImpl()`. Teardown is yours to drive: detaching the view only pauses it and unhooks its listeners, because ATAK detaches and re-attaches a retained panel's view on its own, and the view restores itself when it comes back — events are dropped while it is detached and the stores re-sync on reattach (see [While a panel is closed or detached](#while-a-panel-is-closed-or-detached)). `useDropdownSize()` and `useDropdownVisible()` return defaults in embedded views — they only update inside `ReactiveDropDown`.
 
+## Links and Other Sites
+
+Every page and iframe in a panel's WebView can call the bridge (`window._atak` and your custom bridges), whatever site it came from. So in a release build a panel only loads your plugin's own pages, in both `ReactiveDropDown` and `ReactiveWebView`:
+
+- **Links to other sites:** when the user taps an `http`, `https`, `mailto` or `tel` link, it opens in another app and the panel stays as it was. Without a tap, or for any other scheme, nothing happens and logcat has a warning.
+- **Iframes and forms:** an iframe from another site, or a form that submits to one, is blocked. A plain link inside an iframe is blocked too; give it `target="_blank"` to open it in another app.
+- **Requests are not restricted:** `fetch`, images, scripts, styles, map tiles and WebSockets to other sites work as before.
+
+On Android 5 and 6, WebView doesn't say whether the user tapped, so links to other sites are blocked there rather than opened.
+
+To load another site in the panel, allow its origin right after creating the view:
+
+```java
+ReactiveDropDown screen = new ReactiveDropDown(mapView, ctx, "web/index.html")
+        .setAllowedOrigins("https://maps.example.com");
+```
+
+**Every page and iframe from an allowed origin can call the bridge**, just as your own pages can: it can read positions, send CoT and use your custom bridges. It can also redirect an iframe or a form to a further site, which the panel can't always stop. Only allow sites you trust with that. `setAllowedOrigins("*")` turns the lock off and gives the bridge to anything that loads.
+
+An origin is `http` or `https`, a host and an optional port, with nothing after it. Anything else throws `IllegalArgumentException`. Call it before the dropdown is first shown, or before the first `onResume()` of a `ReactiveWebView`; once the page has loaded it throws `IllegalStateException`.
+
+**Your own iframes:** `srcdoc`, `data:` and `blob:` iframes still load, because your page wrote what's in them. They can call the bridge too, and `sandbox` doesn't change that. Don't put HTML you didn't write in one unless it's sandboxed without `allow-scripts`.
+
+**Debug builds** block nothing, but log a warning for whatever a release build would block or open elsewhere. Look for `A release build would` in logcat.
+
+**Upgrading to 0.7.0:** if a panel shows iframes from other sites, or navigates to one, add their origins with `setAllowedOrigins`, or they stop loading in release builds. If your page sets its own `Content-Security-Policy`, both apply: an origin in its `frame-src` or `form-action` needs `setAllowedOrigins` as well.
+
 ## Page Background
 
 Until your page's CSS paints, a panel shows its page background: from the moment the view is created, through the blank and loading phases, and behind any transparent part of the page. It defaults to `#1a1a2e`. If your page uses a different background, set the same one here, or the panel flashes `#1a1a2e` every time it loads. Both `ReactiveDropDown` and `ReactiveWebView` take a colour or a `Drawable`:

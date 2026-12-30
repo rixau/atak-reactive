@@ -60,6 +60,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
     private final boolean devMode;
     /** Finds and reconnects to the dev server; null outside dev mode. */
     private final DevServerConnection devServer;
+    /** Keeps other sites, which could call the bridge, out of the WebView. */
+    private final NavigationLock navigationLock;
 
     private WebView webView;
     private WebViewAssetLoader assetLoader;
@@ -124,6 +126,8 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         this.devUrl = "http://" + devHost + ":" + devPort;
         this.devServer = devMode
                 ? new DevServerConnection(new DevServerHost(), devHost, devPort) : null;
+        this.navigationLock = new NavigationLock(TAG, mapView.getContext(),
+                devMode ? devUrl : prodUrl, devMode);
 
         // Painted from the first frame, before the WebView exists, so the view
         // never shows white. The WebView itself is transparent; see createWebView().
@@ -254,6 +258,35 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      */
     public ReactiveWebView addBridge(String name, Object bridge) {
         register(name, bridge);
+        return this;
+    }
+
+    /**
+     * Let pages from other sites load in this view, as the main page and in iframes.
+     * Without this, a release build only loads the plugin's own pages: links to other
+     * sites open in another app, and their iframes are blocked. Requests such as
+     * fetch, images and map tiles are not affected and need no entry here.
+     *
+     * <b>Every page and iframe from an allowed origin can call the bridge</b>, both
+     * {@code window._atak} and your custom bridges, just as your own pages can. Only
+     * allow sites you trust with that.
+     *
+     * Call on the UI thread, right after construction and before the first {@link #onResume()}:
+     * the origins are fixed once the page has loaded. Calling it again before then
+     * replaces the list.
+     *
+     * Debug builds block nothing, but log a warning for what a release build would.
+     *
+     * @param origins scheme, host and port with nothing after them, such as
+     *                {@code "https://maps.example.com"} or
+     *                {@code "http://10.0.0.5:8080"}, or {@code "*"} to allow every
+     *                site and turn the lock off
+     * @return this, for chaining
+     * @throws IllegalArgumentException if a value is not an origin
+     * @throws IllegalStateException if the page has already been loaded
+     */
+    public ReactiveWebView setAllowedOrigins(String... origins) {
+        navigationLock.setAllowedOrigins(appPageLoaded, origins);
         return this;
     }
 
@@ -744,14 +777,33 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
     }
 
     private class EmbeddedWebViewClient extends WebViewClient {
+        @RequiresApi(Build.VERSION_CODES.N)
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return navigationLock.overrideUrlLoading(request.getUrl().toString(),
+                    request.isForMainFrame(), request.hasGesture());
+        }
+
+        /**
+         * What Android 5 and 6 call. It does not say whether the user tapped, so
+         * outside links are refused there, nor which frame it is for, so data: and
+         * blob: get the benefit of the doubt.
+         */
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            return navigationLock.overrideUrlLoading(url, false, false);
+        }
+
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view,
                 WebResourceRequest request) {
+            WebResourceResponse blocked = navigationLock.intercept(request);
+            if (blocked != null) return blocked;
             if (assetLoader != null) {
                 WebResourceResponse response = assetLoader
                         .shouldInterceptRequest(request.getUrl());
                 if (response != null) {
-                    return response;
+                    return navigationLock.secure(response);
                 }
             }
             return super.shouldInterceptRequest(view, request);
