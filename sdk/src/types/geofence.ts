@@ -7,7 +7,7 @@ export interface GeofenceAlertData {
   timestamp: number;
   lat: number;
   lng: number;
-  /** Null when the item has no altitude. */
+  /** Null when the altitude is not known. */
   alt: number | null;
 }
 

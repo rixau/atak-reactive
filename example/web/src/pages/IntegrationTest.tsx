@@ -628,7 +628,7 @@ export function IntegrationTestPage() {
     if (phase.current !== 'geofence-test') return;
     phase.current = 'prefs-test';
 
-    // useGeofenceAlerts returns array (empty — no active fences in test)
+    // useGeofenceAlerts returns array (empty: the test fence is not created yet)
     addResult('geofence', {
       name: 'useGeofenceAlerts returns array',
       pass: Array.isArray(geofenceAlerts),

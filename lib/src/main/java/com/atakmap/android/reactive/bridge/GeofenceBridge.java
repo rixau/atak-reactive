@@ -37,8 +37,8 @@ public class GeofenceBridge {
     private final RetryingListener listener = new RetryingListener(
             new RetryingListener.Target() {
                 @Override
-                public boolean register() {
-                    return addAlertListener();
+                public boolean register(boolean isRetry) {
+                    return addAlertListener(isRetry);
                 }
 
                 @Override
@@ -86,12 +86,14 @@ public class GeofenceBridge {
     }
 
     /** False if ATAK's geofence component is not up yet. */
-    private boolean addAlertListener() {
+    private boolean addAlertListener(boolean isRetry) {
         GeoFenceComponent comp = GeoFenceComponent.getInstance();
         GeoFenceManager manager = comp != null ? comp.getManager() : null;
         GeoFenceAlerting current = manager != null ? manager.getAlerting() : null;
         if (current == null) {
-            Log.w(TAG, "Geofence alerting not available yet, will retry");
+            if (!isRetry) {
+                Log.w(TAG, "Geofence alerting not available yet, will retry");
+            }
             return false;
         }
         current.addOnGeoFenceAlertListener(alertListener);
@@ -112,8 +114,8 @@ public class GeofenceBridge {
             MapItem monitorItem = alert.getMonitorItem();
             json.put("fenceUid", monitorItem != null
                     ? monitorItem.getUID() : "");
-            json.put("fenceTitle", monitorItem != null
-                    ? monitorItem.getTitle() : "");
+            String title = monitorItem != null ? monitorItem.getTitle() : null;
+            json.put("fenceTitle", title != null ? title : "");
 
             json.put("entered", alert.isEntered());
             json.put("timestamp", alert.getTimestamp());
@@ -129,7 +131,7 @@ public class GeofenceBridge {
             } else {
                 json.put("lat", 0);
                 json.put("lng", 0);
-                json.put("alt", 0);
+                json.put("alt", JSONObject.NULL);
             }
 
             emitter.emit("geofenceAlert", json.toString());

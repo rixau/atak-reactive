@@ -11,10 +11,14 @@ package com.atakmap.android.reactive.bridge;
 final class RetryingListener {
 
     interface Target {
-        /** Register the listener. False if the component is not available yet. */
-        boolean register();
+        /**
+         * Register the listener. False if the component is not available yet.
+         *
+         * @param isRetry false for the first attempt after each start or resume
+         */
+        boolean register(boolean isRetry);
 
-        /** Undo a {@link #register()} that returned true. */
+        /** Undo a {@link #register} that returned true. */
         void unregister();
     }
 
@@ -60,7 +64,7 @@ final class RetryingListener {
     private void apply(ListenerState.Change change) {
         switch (change) {
             case START:
-                tryRegister();
+                tryRegister(false);
                 break;
             case STOP:
                 timer.cancel(retry);
@@ -76,11 +80,11 @@ final class RetryingListener {
 
     /** A retry already running when the listener was stopped must not register. */
     private synchronized void retry() {
-        if (state.isActive() && !registered) tryRegister();
+        if (state.isActive() && !registered) tryRegister(true);
     }
 
-    private void tryRegister() {
-        registered = target.register();
+    private void tryRegister(boolean isRetry) {
+        registered = target.register(isRetry);
         if (!registered) timer.schedule(retry);
     }
 }

@@ -357,7 +357,7 @@ When the view is attached again, the producers the page still has subscribed res
 | `useDropdownVisible()`, `useDropdownSize()` | The panel's current visibility and size are sent again. |
 | `useCotStream()`, `useCotEvent()` | Not re-synced: CoT received while detached is lost. Markers it created or moved still arrive through `useMapItems()`. |
 | `useIntent()`, `useIntentCallback()` | Not re-synced: broadcasts received while detached are lost, as they would be for a native panel whose receivers are unregistered on close. |
-| `useGeofenceAlerts()` | Not re-synced: alerts raised while detached are lost to the page, and the ones it already collected are kept. ATAK still shows its own alert for each. |
+| `useGeofenceAlerts()` | Not re-synced: alerts raised while detached are lost to the page. The ones it already collected are kept only while the page stays loaded: opening a `ReactiveDropDown` through its broadcast reloads the page, and the list starts empty again. ATAK still shows its own alert for each. |
 
 Other events (`mapClick`, `itemSelected`, `radialMenuChanged`, …) are also dropped while detached; re-read anything you cache from them on `bridgeResumed`. `useRadialMenu()` has no getter to re-read, so it keeps its last value until the next show/hide. Events a custom bridge sends with `view.emitToJs(...)` (see [Custom Bridges](#custom-bridges)) are dropped the same way; such a bridge can pause its own listeners with `addHostStateListener(...)` on the view's current emitter (`getEventEmitter()` / `getEmitter()`), registering again after a renderer-crash rebuild, which replaces the emitter. Receiving events while a panel is closed is not supported.
 

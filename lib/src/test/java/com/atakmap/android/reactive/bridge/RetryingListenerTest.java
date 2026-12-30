@@ -11,12 +11,14 @@ public class RetryingListenerTest {
     private static class FakeTarget implements RetryingListener.Target {
         boolean available = true;
         int attempts = 0;
+        int firstAttempts = 0;
         /** Registrations not yet undone; anything but 0 or 1 is a bug. */
         int live = 0;
 
         @Override
-        public boolean register() {
+        public boolean register(boolean isRetry) {
             attempts++;
+            if (!isRetry) firstAttempts++;
             if (!available) return false;
             live++;
             return true;
@@ -84,6 +86,7 @@ public class RetryingListenerTest {
         listener.start();
         timer.fire();
         assertEquals(2, target.attempts);
+        assertEquals("only the first is not a retry", 1, target.firstAttempts);
         assertEquals(0, target.live);
 
         target.available = true;
