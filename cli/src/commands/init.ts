@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
 import { join, basename } from 'path';
 import {
   CLI_VERSION,
@@ -102,7 +102,14 @@ function viteConfigGuidance(name: string): string[] {
 }
 
 /** Files init scaffolds into web/ as is. */
-const WEB_TEMPLATE_FILES = ['tsconfig.json', 'vite.config.ts', 'index.html', 'src/main.tsx', 'src/App.tsx'];
+const WEB_TEMPLATE_FILES = [
+  'tsconfig.json',
+  'vite.config.ts',
+  'index.html',
+  'src/main.tsx',
+  'src/App.tsx',
+  'src/vite-env.d.ts',
+];
 
 /** What the rest of the scaffold relies on in each file, for when the developer's own is kept. */
 const WEB_FILE_NEEDS: Record<string, string> = {
@@ -131,6 +138,23 @@ function keptWebFilesWarning(kept: Map<string, string>): string[] {
     '  scaffold needs, or the panel can be blank even though the build passes:',
     ...needs.map(([file, existing]) => `    web/${existing}: ${WEB_FILE_NEEDS[file]}`),
   ];
+}
+
+/** The line in the scaffolded src/main.tsx that needs Vite's types to compile. */
+const MAIN_USES_VITE_ENV = 'const isDev = import.meta.env.DEV;';
+
+/** Whether any TypeScript source or tsconfig under dir pulls in or declares types for import.meta.env. */
+function hasViteTypes(dir: string): boolean {
+  return readdirSync(dir, { withFileTypes: true }).some((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      return !['node_modules', 'dist', 'dist-assets'].includes(entry.name) && hasViteTypes(path);
+    }
+    return (
+      /\.[cm]?tsx?$|^tsconfig.*\.json$/.test(entry.name) &&
+      /vite\/client|\binterface ImportMeta\b/.test(readFileSync(path, 'utf-8'))
+    );
+  });
 }
 
 /** Ignore line endings and trailing whitespace, which editors and git change on their own. */
@@ -459,6 +483,30 @@ function applyAlwaysOnPatches(
       }
     } else if (!hasDevPortSupport(current)) {
       viteConfigGuidance(viteConfigName).forEach((line) => log(line));
+    }
+  }
+
+  // 9a. Vite's types. init used to scaffold a main.tsx that needs them without the
+  // file that loads them, so `npm run build` failed (#132). A web/ without a
+  // package.json gets the file from the scaffold instead.
+  const webDir = join(root, 'web');
+  const mainTsx = join(webDir, 'src', 'main.tsx');
+  if (
+    existsSync(join(webDir, 'package.json')) &&
+    existsSync(mainTsx) &&
+    readFileSync(mainTsx, 'utf-8').includes(MAIN_USES_VITE_ENV) &&
+    !hasViteTypes(webDir)
+  ) {
+    const viteEnv = join(webDir, 'src', 'vite-env.d.ts');
+    if (existsSync(viteEnv)) {
+      log("Warning: src/main.tsx uses import.meta.env, but nothing in web/ loads Vite's types,");
+      log('  so `npm run build` fails. Add this as the first line of web/src/vite-env.d.ts:');
+      log('    /// <reference types="vite/client" />');
+    } else if (opts.dryRun) {
+      pending.push("Add web/src/vite-env.d.ts (Vite's types, which src/main.tsx needs to build)");
+    } else {
+      cpSync(join(__dirname, 'templates', 'web', 'src', 'vite-env.d.ts'), viteEnv);
+      log("Added web/src/vite-env.d.ts (Vite's types, which src/main.tsx needs to build)");
     }
   }
 
