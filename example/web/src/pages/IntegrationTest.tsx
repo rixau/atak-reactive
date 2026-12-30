@@ -49,6 +49,7 @@ import {
 import { on, off } from '@atak-reactive/sdk';
 import { runPreferenceTypeTests } from './preferenceTypes';
 import { runCustomBridgeTests } from './customBridge';
+import { runAsyncBridgeTests } from './asyncBridge';
 import { runGeofenceTests } from './geofence';
 import { isBundledPage, runNavLockTests } from './navLock';
 import { runBackPressTests } from './backPress';
@@ -91,6 +92,7 @@ export function IntegrationTestPage() {
   const testRouteUid = useRef<string | null>(null);
   const prefTests = useRef<Promise<void> | null>(null);
   const bridgeTests = useRef<Promise<void> | null>(null);
+  const asyncTests = useRef<Promise<void> | null>(null);
   const navTests = useRef<Promise<void> | null>(null);
   const dropdownTests = useRef<Promise<void> | null>(null);
   // Drives the banner and the COMPLETE line. phase.current is a ref, so setting
@@ -139,6 +141,11 @@ export function IntegrationTestPage() {
     bridgeTests.current = runCustomBridgeTests()
       .then(rs => rs.forEach(r => addResult('customBridge', r)))
       .catch(e => addResult('customBridge', { name: 'custom bridge tests ran', pass: false, detail: String(e) }));
+
+    // --- Async bridge methods (#120) ---
+    asyncTests.current = runAsyncBridgeTests()
+      .then(rs => rs.forEach(r => addResult('asyncBridge', r)))
+      .catch(e => addResult('asyncBridge', { name: 'async bridge tests ran', pass: false, detail: String(e) }));
 
     // --- Bridge basics ---
     const native = isNative();
@@ -644,10 +651,10 @@ export function IntegrationTestPage() {
       .then(rs => rs.forEach(r => addResult('geofence', r)))
       .catch(e => addResult('geofence', { name: 'geofence tests ran', pass: false, detail: String(e) }));
 
-    // Wait for the geofence tests, and the preference type, custom bridge,
+    // Wait for the geofence tests, and the preference type, custom bridge, async bridge,
     // dropdown and nav visibility tests started in phase 1, then the
     // navigation lock, then the back presses, then the final count
-    Promise.all([geofenceTests, prefTests.current, bridgeTests.current, dropdownTests.current, navTests.current]).then(async () => {
+    Promise.all([geofenceTests, prefTests.current, bridgeTests.current, asyncTests.current, dropdownTests.current, navTests.current]).then(async () => {
       if (isBundledPage()) {
         try {
           (await runNavLockTests()).forEach(r => addResult('navLock', r));

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, cpSync } from 'fs';
 import { join, basename } from 'path';
 import {
   CLI_VERSION,
@@ -60,6 +60,18 @@ export default defineConfig({
   },
 });
 `;
+
+/**
+ * The rules in templates/proguard-snippet.txt, in order, each found by the annotation
+ * it keeps. The @ matters: a rule about the annotation class itself keeps no methods.
+ * Checked one by one, so a project set up before a rule existed gets just
+ * that one on a re-run.
+ */
+const PROGUARD_RULES = ['@android.webkit.JavascriptInterface', '@com.atakmap.android.reactive.AsyncBridgeMethod'];
+
+function missingProguardRules(proguard: string): string[] {
+  return PROGUARD_RULES.filter((annotation) => !proguard.includes(annotation));
+}
 
 /** Config names in the order Vite looks for them; it loads the first one that exists. */
 const VITE_CONFIG_NAMES = ['js', 'mjs', 'ts', 'cjs', 'mts', 'cts'].map((ext) => `vite.config.${ext}`);
@@ -733,11 +745,12 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
 
     // Proguard
     if (existsSync(proguardFile)) {
-      const proguardContent = readFileSync(proguardFile, 'utf-8');
-      if (proguardContent.includes('@android.webkit.JavascriptInterface')) {
-        log('  ✓ Proguard keep rule already present');
-      } else {
-        log('  + Add JavascriptInterface keep rule to proguard-gradle.txt');
+      const missing = missingProguardRules(readFileSync(proguardFile, 'utf-8'));
+      for (const annotation of PROGUARD_RULES) {
+        const name = annotation.split('.').pop();
+        log(missing.includes(annotation)
+          ? `  + Add ${name} keep rule to proguard-gradle.txt`
+          : `  ✓ ${name} keep rule already present`);
       }
     } else {
       log('  ⚠ proguard-gradle.txt not found — will skip');
@@ -883,12 +896,14 @@ export function init(opts: { embedded?: boolean; dryRun?: boolean } = {}): void 
   // 8. Patch proguard
   logStep('Patching proguard-gradle.txt...');
   if (existsSync(proguardFile)) {
-    const snippet = readFileSync(
-      join(__dirname, 'templates', 'proguard-snippet.txt'),
-      'utf-8',
-    );
-    const added = appendIfMissing(proguardFile, '@android.webkit.JavascriptInterface', snippet);
-    log(added ? 'Added JavascriptInterface keep rule' : 'Proguard rule already present');
+    const snippet = readFileSync(join(__dirname, 'templates', 'proguard-snippet.txt'), 'utf-8');
+    const rules = snippet.split(/^(?=\n# atak-reactive:)/m);
+    const missing = missingProguardRules(readFileSync(proguardFile, 'utf-8'));
+    for (const annotation of missing) {
+      appendFileSync(proguardFile, rules.find((rule) => rule.includes(annotation))!);
+      log(`Added ${annotation.split('.').pop()} keep rule`);
+    }
+    if (missing.length === 0) log('Proguard rules already present');
   } else {
     log('Warning: proguard-gradle.txt not found, skipping');
   }

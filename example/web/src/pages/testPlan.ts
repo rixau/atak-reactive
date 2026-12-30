@@ -24,10 +24,11 @@ export const TEST_PLAN = {
   // setDropdownSize, then the dropDownSizeChanged event and the size after it.
   dropdown: () => 3,
   nav: () => 1,
-  // preferenceTypes.ts and customBridge.ts. A run that throws records a single
-  // failure instead, which also comes up short.
+  // preferenceTypes.ts, customBridge.ts and asyncBridge.ts. A run that throws
+  // records a single failure instead, which also comes up short.
   prefTypes: () => 16,
   customBridge: () => 5,
+  asyncBridge: () => 5,
   // Phases 2-12.
   marker: () => 5,
   shape: () => 5,

@@ -164,6 +164,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         appPageLoaded = false;
         eventEmitter = new BridgeEventEmitter(webView);
         bridge = new AtakBridge(mapView, eventEmitter);
+        bridge.setAsyncMethods(customBridges.asyncMethods());
         bridge.setOnBackPressUnused(this::onBackPressUnused);
         // No setDropDown() — dropdown sizing hooks and closeDropdown() will
         // no-op/return defaults
@@ -249,10 +250,11 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      * @param name   letters, digits and underscores, starting with a letter.
      *               Must not be {@code "atak"}, which is the built-in bridge, or
      *               a name already used by another bridge on this view.
-     * @param bridge object with @JavascriptInterface methods
+     * @param bridge object with @JavascriptInterface or {@link AsyncBridgeMethod} methods
      * @return this, for chaining
      * @throws IllegalArgumentException if the name is invalid, reserved or
-     *         already taken, or the bridge is null
+     *         already taken, the bridge is null, or one of its
+     *         {@link AsyncBridgeMethod}s breaks the rules given there
      */
     public ReactiveWebView addBridge(String name, Object bridge) {
         register(name, bridge);
@@ -327,10 +329,10 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
      *             same simple name collide, and it is NOT stable under
      *             minification: in a release build the class is renamed and so
      *             is the JS global. Use {@link #addBridge(String, Object)}.
-     * @param bridge object with @JavascriptInterface methods
+     * @param bridge object with @JavascriptInterface or {@link AsyncBridgeMethod} methods
      * @return this, for chaining
      * @throws IllegalArgumentException if the derived name is reserved or
-     *         already taken
+     *         already taken, or an {@link AsyncBridgeMethod} breaks its rules
      */
     @Deprecated
     public ReactiveWebView addBridge(Object bridge) {
@@ -352,6 +354,7 @@ public class ReactiveWebView extends FrameLayout implements JsEventTarget {
         // pages loaded from now on.
         if (webView != null && !destroyed) {
             webView.addJavascriptInterface(bridge, jsName);
+            this.bridge.setAsyncMethods(customBridges.asyncMethods());
             Log.d(TAG, "Registered bridge: " + jsName);
             if (appPageLoaded) {
                 Log.w(TAG, "Bridge " + jsName + " was added after the page loaded; JS will "

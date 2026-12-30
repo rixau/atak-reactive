@@ -1,3 +1,6 @@
+// Adds the promise functions of custom bridges' async methods
+import './bridge/async';
+
 // Bridge functions (all domains)
 export {
   SDK_VERSION,
@@ -115,6 +118,7 @@ export {
 
 // Types
 export type {
+  AsyncBridgeMethod,
   GeoPoint,
   SelfLocation,
   MarkerOptions,

@@ -31,6 +31,8 @@ public class ReactiveExampleComponent extends DropDownMapComponent {
         reactiveDropDown = new ReactiveDropDown(view, context, "web/index.html");
         // window._example, checked by the Test page.
         reactiveDropDown.addBridge("example", new ExampleBridge(reactiveDropDown));
+        // window._reports, for the slow call demo.
+        reactiveDropDown.addBridge("reports", new ReportsBridge());
         DocumentedIntentFilter filter = new DocumentedIntentFilter();
         filter.addAction(SHOW_REACT, "React example screen");
         registerDropDownReceiver(reactiveDropDown, filter);
